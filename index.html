@@ -1,0 +1,2127 @@
+<!doctype html>
+<!--
+  ╔══════════════════════════════════════════════════════════════════════╗
+  ║  ТАКТ — метроном. Один файл: HTML + CSS + JS, без залежностей.       ║
+  ╚══════════════════════════════════════════════════════════════════════╝
+
+  КАРТА ФАЙЛА
+  ───────────
+  1. блок style — стилі, розділені на блоки (теми, каркас, героя-метроном,
+                 циферблат, форми, листи/сцена, адаптація).
+  2. body — розмітка: 5 вкладок (Метроном, Практика, Шаблони,
+                 Налаштування, Тюнер), нижня навігація, «Сцена», лист вибору темпу.
+  3. блок script — логіка, розділена на нумеровані розділи:
+        0  Утиліти
+        1  Константи й довідники
+        2  Сховище й очищення даних
+        3  Стан застосунку
+        4  Кеш DOM-елементів
+        5  Інтерфейс: сповіщення, темп, тема, головна функція upd()
+        6  Аудіо: майстер-канал, синтез звуків, фоновий вихід
+        7  Планувальник ударів (серце метронома)
+        8  Малювання: коло/смуга на canvas, маятник, спалахи
+        9  Системні можливості: екран, вібрація, ліхтарик, дозволи камери/мікрофона, медіа-сесія
+       10  Старт / стоп / таймер практики
+       11  Обробники подій (кожна вкладка окремо)
+       12  Ініціалізація
+
+  ЯК ПРАЦЮЄ ЗВУК (головне, що треба знати)
+  ────────────────────────────────────────
+  Метроном не вмикає звук «по таймеру» напряму: setInterval надто неточний.
+  Замість цього sched() кожні ~25 мс дивиться наперед (на 0.12 с) і ЗАЗДАЛЕГІДЬ
+  планує звуки на точний час годинника аудіо (AudioContext.currentTime).
+  Паралельно «візуальні події» кладуться в чергу visQueue, а draw() у кожному
+  кадрі (requestAnimationFrame) дістає з черги ті, час яких настав, і
+  запускає спалахи, вібрацію, маятник. Так звук і картинка не розходяться.
+
+  ЯК ЗБЕРІГАЄТЬСЯ ДОСВІД (localStorage)
+  ─────────────────────────────────────
+    takt.state              — поточні налаштування (об'єкт S)
+    takt.songs              — збережені «шаблони» (масив {name, s})
+    takt.practice.РРРР-ММ-ДД — секунди практики за день (локальна дата)
+
+  ДОЗВОЛИ (якщо застосунок запаковано в APK через Capacitor)
+  ──────────────────────────────────────────────────────────
+  Мікрофон (тюнер), камера (ліхтарик) і вібрація працюють лише тоді, коли дозволи
+  прописані в android/app/src/main/AndroidManifest.xml (всередині <manifest>):
+      <uses-permission android:name="android.permission.RECORD_AUDIO" />
+      <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+      <uses-permission android:name="android.permission.CAMERA" />
+      <uses-permission android:name="android.permission.VIBRATE" />
+  Далі: npx cap sync android і перезбирання. Без них вікно «Дозволити?» не з'являється.
+  У браузері дозволи просить сам браузер (потрібен https).
+
+  ЯКЩО ЩОСЬ ТРЕБА ЗМІНИТИ
+  ───────────────────────
+    Новий звук           → SN (розділ 1) + OP.sound + гілка в snd() (розділ 6)
+    Новий поділ долі     → PS і PN (розділ 1)
+    Нове налаштування    → D (розділ 1), sanitize() (розділ 2), елемент з
+                           data-k="..." у HTML; upd() і обробник input самі
+                           підхоплять його.
+    Новий жест-перетягування → onDrag() (розділ 11); приклади: циферблат, тягарець
+    Розміри циферблата   → DIAL (розділ 1); діапазон темпу → BPM (розділ 1)
+    Хід тягарця маятника → CSS-змінні --wt / --wb на .arm (JS їх сам зчитує)
+    Нова кольорова гама  → PAL (розділ 1): назва, кольори темної теми, кольори світлої
+    Запізнення ефектів   → TORCH_LEAD, VOICE_LEAD (розділ 1) + повзунок «Підлаштування картинки»
+
+  СУМІСНІСТЬ З ANDROID WEBVIEW (збірка в APK через Capacitor)
+  ───────────────────────────────────────────────────────────
+  Застосунок працює у системному WebView (Android System WebView / Chrome). Практичний
+  мінімум — WebView 84 (Android 7+ з оновленим WebView). Для новіших можливостей є запаси:
+    structuredClone → clone() (JSON)        color-mix → звичайний колір перед ним
+    inset           → top/right/bottom/left aspect-ratio → @supports + відсотки
+    :focus-visible  → :focus                inert → aria-hidden + ручна пастка фокуса
+    символи ключів 𝄞 𝄢 → завжди SVG-контури (не залежать від шрифтів пристрою)
+  Порада для збірки: у capacitor.config задати android.minWebViewVersion не нижче 84.
+
+  ЖУРНАЛ ЗМІН (аудит)
+  ───────────────────
+  Сумісність: див. вище. Доступність: слайдер циферблата окремо від кнопки Старт, aria-valuetext,
+  Home/End, закриття листа темпу кнопкою, h1/aria-label/aria-controls, контраст тексту акценту
+  (--act) і тексту на акценті (onColor), тюнер повідомляє читалці лише стабільну ноту,
+  prefers-reduced-motion вимикає маятник/спалах/кольоровий імпульс. Надійність: фокус не
+  губиться після перебудови списків, тюнер вимикається у фоні, число в полі не потрапляє в
+  стан до завершення набору, видалення шаблона у два тапи, ліміт 50 шаблонів, попередження про
+  помилку сховища. Дозволи: власне вікно «Дозволити / Спробувати ще» перед системним запитом (мікрофон, камера). Тюнер/вібрація: чутливіший мікрофон, підказки «тихо/не визначено», імпульс вібрації не менше 60 мс, підказка про вбудоване вікно. Швидкодія: кеш елементів у upd(), пишемо стилі лише при зміні, кеш розміру canvas,
+  один буфер шуму для хета, повторне використання буфера YIN. Звук/планувальник не змінювались.
+-->
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<title>Такт — метроном</title>
+<meta name="theme-color" content="#121316">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+/* ═════════════ 1. ТЕМИ (кольорові змінні) ═════════════
+   Усі кольори інтерфейсу — це змінні. Темна тема — за замовчуванням.
+   Світла вмикається двома шляхами:
+     а) data-theme="light" на <html> (вибір користувача),
+     б) системна світла тема, якщо data-theme не задано («Як у системі»). */
+:root{
+  --bg:#121316;   /* фон сторінки */
+  --bg2:#1d1e24;  /* підсвітка зверху фону */
+  --sf:#1c1d22;   /* фон карток */
+  --sf2:#27282f;  /* фон полів і кнопок */
+  --tx:#f1f2f5;   /* основний текст */
+  --mu:#9a9ea9;   /* приглушений текст */
+  --ac:#ff8a1f;   /* акцентний (помаранчевий) */
+  --hi:#ffc247;   /* яскравий акцент: активна доля */
+  --lo:#e0b98a;   /* м'який акцент: поліритм, поділ */
+  --ln:#31333b;   /* лінії й рамки */
+  --on:#1a0e00;   /* текст/іконки на акцентному фоні */
+  --k1:#3a3b43;   /* світлий край ручки-циферблата */
+  --k2:#17181b;   /* темний край ручки-циферблата */
+  --ok:#4ade80;   /* колір «у тон» (тюнер) */
+  --tr:#34363e;   /* доріжка повзунка */
+  color-scheme:dark;
+  /* відступи під вирізи/смуги системи (працюють, коли застосунок на весь екран) */
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+}
+:root[data-theme="light"]{
+  --bg:#e6e7eb;--bg2:#f5f5f7;--sf:#fbfbfc;--sf2:#fff;--tx:#17181c;--mu:#62656f;
+  --ac:#f26a00;--hi:#e69500;--lo:#9a6b2f;--ln:#cfd1d9;--k1:#fff;--k2:#d6d8df;--tr:#cfd1d9;--ok:#15803d;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:light){
+  :root:not([data-theme]){
+    --bg:#e6e7eb;--bg2:#f5f5f7;--sf:#fbfbfc;--sf2:#fff;--tx:#17181c;--mu:#62656f;
+    --ac:#f26a00;--hi:#e69500;--lo:#9a6b2f;--ln:#cfd1d9;--k1:#fff;--k2:#d6d8df;--tr:#cfd1d9;--ok:#15803d;
+    color-scheme:light;
+  }
+}
+
+/* ═════════════ 2. КАРКАС ═════════════
+   Колонка: <main> (прокручується) + <nav> знизу. Ширина обмежена 480px. */
+html{background:var(--bg)}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{
+  font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  background:radial-gradient(120% 55% at 50% 0%,var(--bg2),var(--bg) 70%);
+  color:var(--tx);
+  display:flex;flex-direction:column;overflow:hidden;
+  max-width:480px;margin:0 auto;
+  -webkit-tap-highlight-color:transparent;
+  touch-action:manipulation;                       /* без затримки подвійного тапу */
+  -webkit-user-select:none;user-select:none;       /* як у застосунку, не як у сторінки */
+  -webkit-touch-callout:none;
+}
+input,select{-webkit-user-select:text;user-select:text} /* у полях виділення потрібне */
+button,select,input{font:inherit;color:inherit}
+main{flex:1;overflow-y:auto;overscroll-behavior:contain} /* contain: без pull-to-refresh */
+.tab{display:none;padding:16px}.tab.on{display:block}   /* видима лише активна вкладка */
+:focus{outline:3px solid var(--hi);outline-offset:2px}       /* запас для старих WebView без :focus-visible */
+:focus:not(:focus-visible){outline:none}
+.mu{color:var(--mu)}                                    /* приглушений текст */
+.small{font-size:13px;margin-top:8px;text-align:center}
+
+/* Нижня навігація */
+nav{display:flex;border-top:1px solid var(--ln);background:linear-gradient(180deg,var(--sf2),var(--sf))}
+nav button{flex:1;padding:9px 0 8px;background:none;border:0;color:var(--mu);font-size:clamp(9px,2.85vw,10.5px);min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer}
+nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+nav button.on{color:var(--act,var(--ac));font-weight:700;box-shadow:inset 0 2px var(--ac)}
+
+/* ═════════════ 3. «ГЕРОЙ» — корпус метронома зверху ═════════════
+   Завжди темний (власні змінні), щоб виглядати однаково в обох темах.
+   Режими (клас на .hero, ставить upd()):
+     (без класу)  маятник;   .ring — коло;   .bar — смуга;
+     .nopend      — без маятника (ring/bar/off); якщо ще й не ring/bar — «Без картинки», низька смужка. */
+.hero{
+  --mu:#9da0ab;--ln:#3a3c45;--ac:#ff8a1f;--hi:#ffc247;--lo:#e0b98a;
+  position:relative;height:300px;overflow:hidden;border-radius:22px;
+  background:linear-gradient(180deg,#06070a,#16171b);border:1px solid #33353d;
+  /* --g (0…1) виставляє JS: світіння рамки на кожну долю */
+  box-shadow:inset 0 2px 14px rgba(0,0,0,.8),0 8px 24px rgba(0,0,0,.28);
+  box-shadow:inset 0 2px 14px rgba(0,0,0,.8),0 0 0 1px color-mix(in srgb,var(--ac) calc(var(--g,0)*140%),transparent),0 8px 24px rgba(0,0,0,.28);
+}
+.hero:not(.nopend)::after{ /* вісь маятника */
+  content:"";position:absolute;left:50%;bottom:-20px;width:46px;height:46px;margin-left:-23px;border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,#8d909b,#2a2b31 70%);box-shadow:0 0 0 3px #1b1c20;
+}
+.hero.nopend:not(.ring):not(.bar){height:72px}
+.hero.nopend .arm,.hero.nopend .mbody{display:none}
+
+.mbody{ /* трапецієвидний корпус */
+  position:absolute;left:50%;bottom:-2px;width:176px;height:200px;margin-left:-88px;
+  clip-path:polygon(27% 0,73% 0,100% 100%,0 100%);
+  background:linear-gradient(90deg,#17181c,#292a31 35%,#34353d 50%,#292a31 65%,#17181c);
+}
+.mbody::before{ /* проріз */
+  content:"";position:absolute;left:50%;top:16px;bottom:34px;width:10px;margin-left:-5px;border-radius:5px;
+  background:#050507;box-shadow:inset 0 1px 3px #000;
+}
+.mbody::after{ /* шкала-насічки збоку від прорізу */
+  content:"";position:absolute;left:50%;top:16px;bottom:34px;width:46px;margin-left:-23px;
+  background:repeating-linear-gradient(180deg,rgba(255,255,255,.2) 0 1px,transparent 1px 12px);
+  -webkit-mask:linear-gradient(90deg,#000 0 36%,transparent 36% 64%,#000 64%);
+  mask:linear-gradient(90deg,#000 0 36%,transparent 36% 64%,#000 64%);
+}
+.arm{ /* стрижень маятника; обертається навколо нижньої точки (JS міняє transform) */
+  position:absolute;left:50%;bottom:0;width:6px;height:238px;margin-left:-3px;
+  background:linear-gradient(90deg,#5a5d66,#d3d5de 45%,#5a5d66);
+  transform-origin:50% 100%;border-radius:4px;z-index:0;
+  --wt:12px;--wb:76px; /* хід тягарця: відступ зверху / знизу (px); решту рахують CSS (top) і JS (weightRange) */
+}
+.arm i{ /* тягарець; його висоту (top) виставляє upd() залежно від BPM */
+  position:absolute;top:calc(var(--wt) + var(--w,0)*(100% - var(--wt) - var(--wb)));left:50%;width:42px;height:28px;margin-left:-21px;border-radius:7px 7px 9px 9px;touch-action:none;cursor:grab;
+  background:var(--ac);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--ac) 60%,#fff),var(--ac) 55%,color-mix(in srgb,var(--ac) 75%,#000));
+  box-shadow:0 4px 10px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.55),inset 0 -2px 0 rgba(0,0,0,.2);
+  transition:top .15s;
+}
+.arm i::before{content:"";position:absolute;top:-14px;right:-20px;bottom:-14px;left:-20px} /* більша зона дотику для пальця */
+.arm i.drag{transition:none;cursor:grabbing;filter:brightness(1.15)}
+.arm i::after{ /* гвинтик на тягарці */
+  content:"";position:absolute;left:50%;top:50%;width:8px;height:8px;margin:-4px;border-radius:50%;
+  background:var(--hi);
+  background:radial-gradient(circle at 35% 30%,color-mix(in srgb,var(--ac) 40%,#fff),color-mix(in srgb,var(--ac) 65%,#000));
+}
+#cv{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none} /* коло/смуга малюються сюди */
+.top{position:absolute;top:0;left:0;right:0;height:66px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 14px;z-index:2}
+.bw{display:flex;align-items:baseline;gap:8px}
+#bpm{display:block;font-family:ui-rounded,"SF Pro Rounded",system-ui,sans-serif;font-variant-numeric:tabular-nums;font-size:min(54px,13vw);font-weight:700;letter-spacing:-.04em;line-height:1;color:#fff3e4;text-shadow:0 0 22px color-mix(in srgb,var(--ac) 40%,transparent)}
+.unit{font-size:12px;letter-spacing:.18em;color:var(--ac);font-weight:700}
+.tempo{min-height:40px;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 14px;border-radius:20px;border:1px solid #4a4c56;background:rgba(255,255,255,.06);color:var(--hi);font-size:16px;font-weight:600;cursor:pointer}
+.tempo::after{content:"▾";margin-left:8px;font-size:12px}
+#phase{position:absolute;top:70px;left:50%;transform:translateX(-50%);font-size:14px;color:var(--lo);font-weight:700;z-index:2} /* підпис «Тиша» */
+#fl{position:fixed;top:0;right:0;bottom:0;left:0;pointer-events:none;opacity:0;z-index:12} /* повноекранний колір/спалах на долю */
+
+/* Ряд «стовпчиків» доль: висота = сила наголосу; тап міняє наголос */
+.dots{display:flex;gap:6px;margin:8px 0 0}
+.dots button{flex:1;height:40px;padding:0;border:0;background:none;cursor:pointer;position:relative}
+.dots button::before{content:"";position:absolute;left:0;right:0;top:50%;height:var(--h,14px);transform:translateY(-50%);border-radius:5px;background:var(--ac);transition:background .08s,box-shadow .08s}
+.dots [data-a=f]{--h:22px}.dots [data-a=mf]{--h:14px}
+.dots [data-a=p]{--h:8px}.dots [data-a=p]::before{opacity:.5}
+.dots [data-a=mute]{--h:6px}.dots [data-a=mute]::before{background:none;border:2px dashed var(--mu)}
+.dots button.on::before{background:var(--hi);box-shadow:0 0 14px var(--hi)}   /* .on = доля грає зараз */
+.dots button.on[data-a=mute]::before{background:none;border-color:var(--hi)}
+
+/* ═════════════ 4. ЦИФЕРБЛАТ ТЕМПУ ═════════════
+   Зовнішнє кільце — обертати; ліва/права половини центру — повільніше/швидше;
+   у центрі кнопка «Старт/Стоп» (.rd). */
+.dial{position:relative;width:min(100%,380px);aspect-ratio:1;margin:14px auto 6px;touch-action:none;cursor:pointer;border-radius:50%;clip-path:circle(50%)}
+.dial:active{cursor:grabbing}
+.ring:focus{outline-offset:-6px}  /* clip-path обрізав би зовнішню рамку фокуса */
+.dial svg{width:100%;height:100%;display:block;overflow:visible;pointer-events:none}
+.ring{position:absolute;left:0;top:0;width:100%;height:100%;border-radius:50%} /* слайдер темпу; кнопка Старт — його сусід */
+.dial text{fill:var(--mu);font-size:28px;font-weight:600;text-anchor:middle;font-family:system-ui,sans-serif}
+#kg{opacity:0}                              /* світне кільце на долю (opacity міняє JS) */
+#hl,#hr{fill:var(--ac);opacity:0;transition:opacity .08s} /* підсвітка натиснутої половини */
+.dial.l #hl,.dial.r #hr{opacity:.2}
+.rd{ /* кругла кнопка Старт/Стоп */
+  position:absolute;left:50%;top:50%;width:32%;aspect-ratio:1;transform:translate(-50%,-50%);
+  border-radius:50%;border:0;cursor:pointer;font-size:0;color:transparent;
+  background:var(--ac);
+  box-shadow:0 6px 16px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.5);
+  background:radial-gradient(circle at 35% 28%,color-mix(in srgb,var(--ac) 65%,#fff),var(--ac) 55%,color-mix(in srgb,var(--ac) 80%,#000));
+  box-shadow:0 6px 16px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.5),0 0 26px color-mix(in srgb,var(--ac) 40%,transparent);
+}
+.rd::before{content:"";position:absolute;top:0;right:0;bottom:0;left:0;margin:auto;width:32%;height:38%;background:var(--on);clip-path:polygon(0 0,100% 50%,0 100%);transform:translateX(10%)} /* ▶ */
+.rd.on::before{clip-path:none;border-radius:3px;width:30%;height:30%;transform:none}                                                                        /* ■ */
+.rd:active{transform:translate(-50%,-50%) scale(.96)}
+@supports not (aspect-ratio:1){            /* старі WebView: квадрат через відсотки */
+  .dial::before{content:"";display:block;padding-top:100%}
+  .rd{height:0;padding:0 0 32% 0}
+}
+
+/* ═════════════ 5. КНОПКИ, ПОЛЯ, КАРТКИ ═════════════ */
+.btn{min-height:48px;padding:0 18px;border-radius:14px;border:1px solid var(--ln);background:var(--sf2);cursor:pointer}
+.btn:active{transform:translateY(1px)}
+.btn.go{flex:1;background:var(--ac);background:linear-gradient(180deg,color-mix(in srgb,var(--ac) 88%,#fff),var(--ac));border-color:var(--ac);color:var(--on);font-weight:700;font-size:18px}
+.row{display:flex;gap:10px;align-items:flex-end;margin-top:14px}
+.row>.btn:not(.go){flex:1}
+.row label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mu);flex:1}
+.row select,.row input[type=number],#songName{min-height:44px;padding:0 10px;border-radius:12px;border:1px solid var(--ln);background:var(--sf2);color:var(--tx);font-size:16px;width:100%}
+#songName{flex:1}
+.tools{margin:10px 0 12px}
+.tools .btn{background:none;color:var(--tx)}
+.card{background:var(--sf);border:1px solid var(--ln);border-radius:18px;padding:16px;margin-bottom:12px}
+.card h2{font-size:18px;margin-bottom:4px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mu);min-width:0}
+.grid .wide{grid-column:1/-1}
+.grid select{min-height:44px;padding:0 10px;border-radius:12px;border:1px solid var(--ln);background:var(--sf2);color:var(--tx);font-size:16px;width:100%}
+details.card summary{cursor:pointer;font-weight:600;font-size:17px;list-style:none;display:flex;justify-content:space-between;align-items:center;min-height:28px}
+details.card summary::-webkit-details-marker{display:none}
+details.card summary::after{content:"▾";color:var(--mu);transition:transform .15s}
+details.card[open] summary::after{transform:rotate(180deg)}
+details.card[open] summary{margin-bottom:6px}
+.chk{display:flex;align-items:center;gap:12px;min-height:44px}
+.chk input{width:22px;height:22px;accent-color:var(--ac)}
+.big{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums;font-family:ui-rounded,"SF Pro Rounded",system-ui,sans-serif}
+
+/* Повзунок (range): доріжка зафарбована до --p (відсоток, ставить upd()) */
+input[type=range]{-webkit-appearance:none;appearance:none;background:none;flex:1;min-width:0;height:44px;cursor:pointer;--p:50%}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--ac) var(--p),var(--tr) var(--p))}
+input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:var(--tr)}
+input[type=range]::-moz-range-progress{height:6px;border-radius:3px;background:var(--ac)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;margin-top:-10px;border-radius:50%;border:3px solid var(--ac);background:radial-gradient(circle at 35% 30%,#fff,#b9bcc7);box-shadow:0 2px 6px rgba(0,0,0,.45)}
+input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;border:3px solid var(--ac);background:#d8dae2}
+
+/* «Чіпси» вибору поділу/поліритму та «пади» нот поділу */
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.chips button{min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--ln);background:var(--sf2);cursor:pointer}
+.chips button.on{background:var(--ac);border-color:var(--ac);color:var(--on);font-weight:700}
+.pads{display:flex;gap:6px;margin-top:10px}
+.pads button{flex:1;min-height:44px;border-radius:10px;border:2px solid var(--lo);background:none;cursor:pointer}
+.pads button.on{background:var(--lo)}
+.pads button:disabled{opacity:.6}   /* перша нота поділу (сама доля) завжди звучить */
+
+/* Список збережених шаблонів */
+.song{display:flex;gap:8px;margin-top:10px}
+.song button:first-child{flex:1;min-width:0;overflow-wrap:anywhere;text-align:left;padding:12px 14px;border-radius:14px;border:1px solid var(--ln);background:var(--sf2);display:flex;flex-direction:column;cursor:pointer}
+.song span{color:var(--mu);font-size:13px}
+.song .x{width:48px;border-radius:14px;border:1px solid var(--ln);background:var(--sf2);cursor:pointer}
+
+/* ═════════════ 6. ШАРИ ПОВЕРХ ІНТЕРФЕЙСУ ═════════════
+   z-index: #stage 10 · #fl 12 (колір/спалах на долю — навмисно ПОВЕРХ «Сцени») · #tsheet 15 · #toast 20 */
+#stage{ /* «Сцена» — величезне число BPM для гри з музикантами */
+  position:fixed;top:0;right:0;bottom:0;left:0;max-width:480px;margin:0 auto;z-index:10;
+  background:radial-gradient(120% 60% at 50% 0%,var(--bg2),var(--bg) 70%);
+  display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;overflow-y:auto;
+  padding:env(safe-area-inset-top,0px) 16px env(safe-area-inset-bottom,0px);
+}
+#stage.on{display:flex}
+#sbpm{font-family:ui-rounded,"SF Pro Rounded",system-ui,sans-serif;font-size:min(38vw,42vh);font-weight:700;line-height:1;letter-spacing:-.04em;color:var(--tx);text-shadow:0 0 30px color-mix(in srgb,var(--ac) 40%,transparent)}
+#sname{font-size:24px;color:var(--mu);max-width:100%;text-align:center;overflow-wrap:anywhere}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--tx);color:var(--bg);padding:10px 16px;border-radius:12px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:20;max-width:90%}
+#toast.on{opacity:1}
+#tsheet{position:fixed;top:0;right:0;bottom:0;left:0;max-width:480px;margin:0 auto;z-index:15;background:rgba(0,0,0,.55);display:none;align-items:flex-end} /* лист вибору темпу */
+#tsheet.on{display:flex}
+.sheet{width:100%;max-height:78%;overflow-y:auto;background:linear-gradient(180deg,var(--sf2),var(--sf));border:1px solid var(--ln);border-radius:22px 22px 0 0;padding:10px 12px calc(14px + env(safe-area-inset-bottom,0px))}
+.grab{width:40px;height:4px;border-radius:2px;background:var(--ln);margin:0 auto 10px}
+.sheet h2{font-size:18px;margin:0 4px 8px}
+.tr{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:58px;padding:8px 14px;margin-bottom:4px;border-radius:14px;border:1px solid transparent;background:none;text-align:left;cursor:pointer}
+.tn{display:flex;flex-direction:column}.tn b{font-size:17px}.tn span{font-size:13px;color:var(--mu)}
+.tr em{font-style:normal;color:var(--mu);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tr.on{background:var(--sf2);background:color-mix(in srgb,var(--ac) 15%,transparent);border-color:var(--ac)}
+.tr.on b,.tr.on em{color:var(--act,var(--ac))}   /* --act: «текстовий» акцент з контрастом ≥ 4.5 (ставить JS) */
+
+/* ═════════════ 7. АДАПТАЦІЯ ═════════════
+   ВАЖЛИВО: ці правила мають стояти В КІНЦІ, інакше їх перекриє раніше оголошений
+   .arm / .hero (однакова специфічність — виграє пізніше правило). */
+@media (prefers-reduced-motion:reduce){.arm i{transition:none}}  /* без руху: маятник не гойдається (див. draw()), тягарець лишається */
+@media (orientation:landscape) and (max-height:520px){
+  .hero{height:230px}.arm{height:140px}.dial{width:min(55vh,240px)}
+}
+/* ── Тюнер ── */
+.tn-row{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:4px}
+.tn-row svg{width:100%;height:auto;stroke:var(--mu);stroke-width:1.2}
+.tn-row svg text{stroke:none;fill:var(--tx)}
+.tn-row svg .nt{fill:var(--ac);stroke:none}
+.tn-mid{text-align:center;min-width:92px}
+.tn-mid b{display:block;font-size:44px;line-height:1}
+.tn-mid small{color:var(--mu)}
+.tn-meter{position:relative;height:6px;margin:16px 8px 8px;border-radius:3px;background:var(--ln)}
+.tn-meter::before{content:"";position:absolute;left:50%;top:-6px;width:2px;height:18px;margin-left:-1px;background:var(--mu)}
+.tn-meter i{position:absolute;top:-7px;left:50%;width:6px;height:20px;margin-left:-3px;border-radius:3px;background:var(--ac);transition:left .08s}
+.tn-meter i.ok{background:var(--ok)}
+.tn-cents{text-align:center;min-height:20px}
+/* ── Кольорова гама: кружечки вибору ── */
+.swatches{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.sw{width:44px;height:44px;padding:0;border-radius:50%;border:3px solid var(--ln);background:var(--c);cursor:pointer}
+.sw.on{border-color:var(--tx);box-shadow:0 0 0 2px var(--bg)}
+/* ── Допоміжне ── */
+.vh{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0} /* лише для читалок екрана */
+.fx{flex:1}.m0b{margin:0 0 8px}.mt0{margin-top:0}.mt12{margin-top:12px}
+.btn.full{width:100%;margin-top:8px}
+#permDlg{position:fixed;top:0;right:0;bottom:0;left:0;max-width:480px;margin:0 auto;z-index:18;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;padding:20px}  /* своє вікно перед системним запитом дозволу */
+#permDlg.on{display:flex}
+.pbox{width:100%;background:linear-gradient(180deg,var(--sf2),var(--sf));border:1px solid var(--ln);border-radius:20px;padding:18px}
+.pbox h2{margin:0 0 8px;font-size:18px}
+.pbox p{margin:0 0 14px;color:var(--mu);font-size:14px;line-height:1.45}
+.pbox .row{margin-top:0}
+.diag{list-style:none;margin:0 0 6px;padding:0;font-size:13px}
+.diag li{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-top:1px solid var(--ln)}
+.diag li:first-child{border-top:0}
+.diag b{text-align:right;font-weight:600;overflow-wrap:anywhere}
+.song .x.sure{width:auto;padding:0 12px;color:#fff;background:#c0392b;border-color:#c0392b} /* друге підтвердження видалення */
+</style>
+</head>
+<body>
+
+<!-- Повноекранний шар: колір/спалах на кожну долю (opacity керує JS) -->
+<div id="fl" aria-hidden="true"></div>
+
+<main>
+<h1 class="vh">Такт — метроном</h1>
+
+<!-- ═════════════ ВКЛАДКА 0 · МЕТРОНОМ ═════════════ -->
+<section class="tab on" id="t0">
+
+ <!-- Герой: корпус, маятник, число BPM, назва темпу, canvas для кола/смуги -->
+ <div class="hero" id="hero">
+   <canvas id="cv" aria-hidden="true"></canvas>
+   <div class="mbody"></div>
+   <div class="arm"><i id="wt" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Тягарець маятника: темп. Тягніть угору — повільніше, вниз — швидше"></i></div>
+   <div class="top">
+     <div class="bw"><output id="bpm" aria-live="off" aria-label="Темп, ударів на хвилину"></output><span class="unit">BPM</span></div>
+     <button id="nm" class="tempo" aria-haspopup="dialog"></button> <!-- відкриває лист з італійськими назвами -->
+   </div>
+   <span id="phase"></span> <!-- «Тиша», коли тренажер мовчить -->
+ </div>
+
+ <!-- Стовпчики доль (наголоси). Вміст будує upd() -->
+ <div class="dots" id="dots"></div>
+
+ <!-- Циферблат: SVG-малюнок + кнопка Старт/Стоп. Поведінка — в розділі 11 (Циферблат) -->
+ <div class="dial" id="dial">
+<div class="ring" id="dring" role="slider" tabindex="0"
+      aria-label="Колесо темпу: обертайте зовнішнє кільце; ліва половина центру повільніше, права швидше"
+      aria-valuemin="20" aria-valuemax="300">
+  <svg id="dsvg" viewBox="0 0 240 240" aria-hidden="true"></svg></div> <!-- малює buildDial() за розмірами DIAL -->
+  <button class="pl rd" aria-label="Старт"></button> <!-- клас .pl: усі кнопки Старт/Стоп перемикає btns() -->
+ </div>
+
+ <div class="row tools"><button class="btn" id="tap">Тап</button><button class="btn" id="stg">Сцена</button></div>
+
+ <!-- Основні параметри. data-k="шлях.у.стані" — ВАЖЛИВА угода: upd() сам заповнює
+      такі елементи зі стану, а обробник input сам пише зміни назад у стан.
+      data-n — значення числове; data-o — звідки брати список options (довідник OP). -->
+ <div class="card grid">
+   <label>Долі в такті<select data-k="beats" data-n></select></label>
+   <label>Тривалість долі<select data-k="nv" data-n></select></label>
+   <label>Звук<select data-k="sound"></select></label>
+   <label>Візуалізація<select data-k="vis"></select></label>
+   <label class="wide">Гучність<input type="range" data-k="vol" data-n min="0.4" max="1" step="0.05"></label>
+ </div>
+
+ <details class="card"><summary>Поділ долі</summary>
+  <p class="mu">Тріолі, квінтолі та інші групи. Торкніться ноти, щоб вимкнути її.</p>
+  <div class="chips" id="subc"></div>   <!-- готові поділи (будує upd) -->
+  <div class="pads" id="pads"></div>    <!-- ноти поточного поділу (будує upd) -->
+  <div class="row"><label>Гучність поділу<input type="range" data-k="sv" data-n min="0.1" max="1" step="0.05"></label></div>
+ </details>
+
+ <details class="card"><summary>Поліритмія</summary>
+  <p class="mu">Другий голос ділить цей самий такт інакше: 3 проти 2, 4 проти 3…</p>
+  <label class="chk"><input type="checkbox" data-k="pl.on">Увімкнути</label>
+  <div class="chips" id="plc"></div>    <!-- готові співвідношення a:b (будує upd) -->
+  <div class="row">
+    <label>Ударів 2-го голосу в такті<input type="number" inputmode="numeric" data-k="pl.n" data-n min="1" max="16"></label>
+    <label>Звук 2-го голосу<select data-k="pl.snd" data-o="sound"></select></label>
+  </div>
+ </details>
+</section>
+
+<!-- ═════════════ ВКЛАДКА 1 · ПРАКТИКА ═════════════ -->
+<section class="tab" id="t1">
+ <div class="card"><h2>Таймер практики</h2><p class="mu">Рахує час, поки метроном грає.</p>
+  <div class="row">
+    <div class="fx"><span class="mu">Сьогодні</span><div class="big" id="tod">0:00</div></div>
+    <div class="fx"><span class="mu">Ця сесія</span><div class="big" id="ses">0:00</div></div>
+    <button class="btn" id="rs">Скинути сесію</button>
+  </div></div>
+ <div class="card"><h2>Тренажер ритму</h2><p class="mu">Кілька тактів звучить, кілька мовчить. Тримайте темп самі.</p>
+  <label class="chk"><input type="checkbox" data-k="tr.on">Увімкнути</label>
+  <div class="row">
+    <label>Звучить тактів<input type="number" inputmode="numeric" data-k="tr.play" data-n min="1" max="16"></label>
+    <label>Тиша тактів<input type="number" inputmode="numeric" data-k="tr.mute" data-n min="1" max="16"></label>
+  </div></div>
+ <div class="card"><h2>Розгін темпу</h2><p class="mu">Темп сам змінюється до цілі: вгору або вниз.</p>
+  <label class="chk"><input type="checkbox" data-k="rp.on">Увімкнути</label>
+  <div class="row">
+    <label>Крок, BPM<input type="number" inputmode="numeric" data-k="rp.step" data-n min="1" max="30"></label>
+    <label>Кожні N тактів<input type="number" inputmode="numeric" data-k="rp.every" data-n min="1" max="32"></label>
+    <label>Ціль, BPM<input type="number" inputmode="numeric" data-k="rp.target" data-n min="20" max="300"></label>
+  </div>
+  <p class="mu small" id="rpInfo"></p></div>
+</section>
+
+<!-- ═════════════ ВКЛАДКА 2 · ШАБЛОНИ (збережені пресети) ═════════════ -->
+<section class="tab" id="t2">
+ <div class="row"><input id="songName" type="text" maxlength="40" placeholder="Назва шаблона" aria-label="Назва шаблона"><button class="btn" id="saveSong">Зберегти поточний</button></div>
+ <div id="songs"></div> <!-- список будує renderSongs() -->
+</section>
+
+<!-- ═════════════ ВКЛАДКА 3 · НАЛАШТУВАННЯ ═════════════ -->
+<section class="tab" id="t3">
+ <div class="card">
+  <label class="chk"><input type="checkbox" data-k="voice">Голос рахує долі</label>
+  <div class="row m0b"><label>Як рахує (швидко не встигає)<select data-k="cnt"></select></label></div>
+  <label class="chk"><input type="checkbox" data-k="vib">Вібрація (лише телефони)</label>
+  <label class="chk"><input type="checkbox" data-k="tint">Колір екрана на кожну долю</label>
+  <label class="chk"><input type="checkbox" data-k="flash">Спалах екрана на кожну долю</label>
+  <label class="chk"><input type="checkbox" data-k="torch">Ліхтарик на кожну долю</label>
+  <label class="chk"><input type="checkbox" data-k="awake">Не вимикати екран під час гри</label>
+ </div>
+ <div class="card"><div class="row mt0"><label>Тема<select data-k="theme"></select></label></div></div>
+ <div class="card">
+  <h2>Кольорова гама: <span id="palName"></span></h2>
+  <div class="swatches" id="palc"></div>   <!-- кружечки гам (будує upd) -->
+ </div>
+ <div class="card grid">
+  <label class="wide"><span>Підлаштування картинки: <b id="lagv"></b></span>
+   <input type="range" data-k="lag" data-n min="-200" max="400" step="10"></label>
+  <p class="mu small wide">Блимання чи вібрація випереджають звук (наприклад, у Bluetooth-навушниках) — збільште значення; запізнюються — зменште.</p>
+ </div>
+ <p class="mu small">Метроном намагається грати у фоні й при вимкненому екрані (залежить від пристрою й економії заряду); у фоні екран не блимає й не вібрує, щоб не вантажити процесор. Спалах і ліхтарик вимикаються на швидкому темпі (понад ~3 за секунду): миготіння може бути небезпечним при світлочутливій епілепсії. Ліхтарик потребує дозволу камери й працює не на всіх пристроях.</p>
+ <details class="card" id="diag">
+   <summary>Діагностика (для налагодження)</summary>
+   <ul class="diag" id="diagList"></ul>
+   <div class="row"><button class="btn" id="vibTest">Перевірити вібрацію</button><button class="btn" id="diagRefresh">Оновити</button></div>
+   <p class="mu small" id="diagHint"></p>
+  </details>
+  <div class="row"><button class="btn" id="rst">Скинути налаштування</button></div>
+</section>
+<!-- ═════════════ ВКЛАДКА 4 · ТЮНЕР ═════════════ -->
+<section class="tab" id="t4">
+ <div class="card">
+  <div class="tn-row">
+   <svg id="tnBass" viewBox="0 0 120 160" role="img" aria-label="Нота на басовому ключі"></svg>
+   <div class="tn-mid"><b id="tnName">—</b><span id="tnSay" class="vh" aria-live="polite"></span><small id="tnHz">— Гц</small></div>
+   <svg id="tnTreble" viewBox="0 0 120 160" role="img" aria-label="Нота на скрипковому ключі"></svg>
+  </div>
+  <div class="tn-meter"><i id="tnNeedle"></i></div>
+  <div class="tn-cents mu" id="tnCents"></div>
+  <div class="row"><button class="btn" id="tnBtn">Увімкнути мікрофон</button></div>
+  <p class="mu small" id="tnMsg"></p>   <!-- пояснення, якщо мікрофон не відкрився -->
+ </div>
+</section>
+</main>
+
+<!-- Нижня навігація: порядок кнопок = порядок вкладок (індекс 0…4) -->
+<nav aria-label="Розділи">
+ <button class="on" data-t="0" aria-controls="t0" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 21 10 4h4l2 17z"/><path d="m12 16 4-9"/></svg>Метроном</button>
+ <button data-t="1" aria-controls="t1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/></svg>Практика</button>
+ <button data-t="2" aria-controls="t2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Шаблони</button>
+ <button data-t="3" aria-controls="t3"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>Налаштування</button>
+ <button data-t="4" aria-controls="t4"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/></svg>Тюнер</button>
+</nav>
+
+<!-- «Сцена»: повноекранний режим з великим BPM і перемиканням шаблонів -->
+<div id="stage" role="dialog" aria-modal="true" aria-label="Сцена">
+ <div id="sname"></div><div id="sbpm">100</div>
+ <div class="row"><button class="btn" id="stPrev">Назад</button><button class="btn go pl">Старт</button><button class="btn" id="stNext">Далі</button></div>
+ <button class="btn mt12" id="stClose">Закрити</button>
+</div>
+
+<!-- Лист вибору темпу за італійськими назвами (Largo … Prestissimo) -->
+<div id="tsheet" role="dialog" aria-modal="true" aria-labelledby="tshT"><div class="sheet"><div class="grab" aria-hidden="true"></div><h2 id="tshT">Темп</h2><div id="tlist"></div><button class="btn full" id="tshX">Закрити</button></div></div>
+
+<!-- Тимчасове повідомлення знизу -->
+<div id="permDlg" role="dialog" aria-modal="true" aria-labelledby="pdT" aria-describedby="pdX">
+ <div class="pbox">
+  <h2 id="pdT"></h2>
+  <p id="pdX"></p>
+  <div class="row"><button class="btn" id="pdNo">Не зараз</button><button class="btn go" id="pdYes">Дозволити</button></div>
+ </div>
+</div>
+<div id="toast" role="status"></div>
+
+<script>
+/* ════════════════════════════════════════════════════════════════════
+   0. УТИЛІТИ
+   ════════════════════════════════════════════════════════════════════ */
+
+/** Скорочення пошуку елементів. $ — один елемент, $$ — масив усіх. */
+const $  = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+
+/** Обмежує число v діапазоном [a, b]. */
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+/** Глибока копія для JSON-даних (замість structuredClone, якого немає в старих WebView). */
+const clone = o => JSON.parse(JSON.stringify(o));
+
+/** Пише текст лише якщо він змінився (не смикає читалку екрана й DOM). */
+const setText = (e, s) => { if (e.textContent !== s) e.textContent = s; };
+
+/** Екранує текст для вставки в innerHTML (назви шаблонів вводить користувач). */
+const esc = s => String(s).replace(/[&<>"'`]/g, c => '&#' + c.charCodeAt(0) + ';');
+
+/** Записує html в елемент ЛИШЕ якщо він змінився — щоб не перебудовувати DOM
+    (і не губити фокус/натискання) при кожному виклику upd(). */
+const setHtml = (el, html) => {
+  if (el._h === html) return;
+  el._h = html;
+  const a = document.activeElement;                         // якщо фокус був на кнопці всередині — повернемо його після перебудови
+  const idx = a && a !== el && el.contains(a) ? [...el.children].indexOf(a) : -1;
+  el.innerHTML = html;
+  if (idx >= 0 && el.children[idx]) el.children[idx].focus();
+};
+
+/** Плагіни Capacitor (коли застосунок запаковано в APK). У браузері — порожній об'єкт. */
+const CP = (window.Capacitor && window.Capacitor.Plugins) || {};
+
+
+/* ════════════════════════════════════════════════════════════════════
+   1. КОНСТАНТИ Й ДОВІДНИКИ
+   ════════════════════════════════════════════════════════════════════ */
+
+/** D — налаштування за замовчуванням (також що повертає «Скинути налаштування»).
+ *  bpm    темп, ударів/хв (20…300)
+ *  beats  кількість ДОЛЕЙ у такті (1…16)
+ *  nv     тривалість долі: 1 ціла, 2 половинна, 4 чвертна, 8 восьма, 16 шістнадцята
+ *  acc    наголос кожної долі: 'f' сильна, 'mf' середня, 'p' тиха, 'mute' без звуку
+ *  sn/sm  ПОДІЛ долі: sn — на скільки частин ділимо; sm — масив 1/0, яка частина звучить
+ *  sv     гучність частин поділу (не першої)
+ *  sound  звук долі (ключ з SN)
+ *  voice  голос рахує долі;  cnt: 'b' цілі долі / 'h' ще й «і»
+ *  vol    загальна гучність (0.4…1)
+ *  vis    візуалізація: 'pend' маятник, 'ring' коло, 'bar' смуга, 'off' без картинки
+ *  tint   кольоровий «подих» екрана на долю;  flash — білий спалах;
+ *  vib    вібрація;  torch — ліхтарик;  awake — не гасити екран
+ *  pl     поліритмія: on, n — ударів 2-го голосу на ВЕСЬ такт, snd — його звук
+ *  tr     тренажер: play тактів грає, mute тактів мовчить
+ *  rp     розгін: step BPM кожні every тактів до target
+ *  theme  'auto' | 'light' | 'dark'
+ *  pal    кольорова гама (ключ з PAL)
+ *  lag    підлаштування картинки відносно звуку, мс (+ пізніше, − раніше)          */
+/** Діапазон темпу, ударів/хв — єдине місце, де він задається. */
+const BPM = { min: 20, max: 300 };
+
+/** Геометрія циферблата в одиницях viewBox 240×240 (c — центр). Змінюйте розміри тут:
+ *  rIn — радіус центральної «таблетки» з −/+ (менше → ширше обертове кільце). */
+const DIAL = { c: 120, rOut: 116, rIn: 80, tickR: 111, signX: 58 };
+
+const D = {
+  bpm: 100, beats: 4, nv: 4, acc: ['f', 'mf', 'mf', 'mf'],
+  sn: 1, sm: [1], sv: .5, sound: 'click',
+  voice: false, cnt: 'b', vol: .85, vis: 'pend', tint: true,
+  pl: { on: false, n: 2, snd: 'wood' },
+  vib: false, flash: false, torch: false, awake: true,
+  tr: { on: false, play: 2, mute: 1 },
+  rp: { on: false, step: 5, every: 4, target: 140 },
+  theme: 'dark', pal: 'orange', lag: 0
+};
+
+/** Синтезовані звуки: [тип осцилятора, частота Гц, тривалість с].
+ *  'hat' порожній — це шум, він окремо в snd(). */
+const SN = {
+  click: ['square', 1400, .04], wood: ['triangle', 900, .08], beep: ['sine', 1000, .12],
+  soft: ['triangle', 600, .16], kick: ['sine', 180, .16], hat: []
+};
+const SK  = Object.keys(SN);                       // перелік допустимих звуків
+const ACC = ['f', 'mf', 'p', 'mute'];              // цикл наголосів при тапі на долю
+const NVS = [1, 2, 4, 8, 16];                      // допустимі тривалості долі
+const AN  = { f: 'сильна', mf: 'середня', p: 'тиха', mute: 'без звуку' }; // для озвучення читалкою екрана
+const ACC_VOL = { f: 1, mf: .5, p: .2, mute: 0 };  // гучність звуку залежно від наголосу
+const FLASH_MIN_BEAT = .34; // с; кожна подія коротша за це (>~3/с) НЕ дає спалаху (безпека)
+const TORCH_LEAD = .12;     // с; ліхтарик вмикається на стільки РАНІШЕ за долю (камера реагує із запізненням)
+const VOICE_LEAD = .15;     // с; голос запускається раніше за долю (синтезатор мовлення стартує із затримкою)
+
+/** Кольорові гами: ключ → [назва, [ac, hi, lo] темної теми, [ac, hi, lo] світлої теми].
+ *  ac — основний акцент, hi — яскравий (активна доля), lo — м'який (поліритм, поділ).
+ *  Нова гама = один новий рядок тут; кружечок і збереження з'являються самі. */
+const PAL = {
+  orange: ['Помаранчева', ['#ff8a1f', '#ffc247', '#e0b98a'], ['#f26a00', '#e69500', '#9a6b2f']],
+  blue:   ['Синя',        ['#3b9eff', '#8fd0ff', '#a9c8e8'], ['#0a6ed1', '#0090e0', '#3d6a94']],
+  green:  ['Зелена',      ['#2fd18b', '#8ef0b8', '#a6d9bd'], ['#0d9060', '#12a150', '#3d7a5a']],
+  teal:   ['Бірюзова',    ['#1fd1d1', '#7aeaea', '#9fd6d6'], ['#0a8f9c', '#0aa6b8', '#3b7d85']],
+  purple: ['Фіолетова',   ['#a784ff', '#cbb8ff', '#c3b6e6'], ['#6f42e6', '#8a5cf0', '#6a5599']],
+  pink:   ['Рожева',      ['#ff5fa8', '#ff9ec9', '#e8b0c8'], ['#d81b78', '#e8408f', '#a04a6e']],
+  red:    ['Червона',     ['#ff5a4d', '#ff9a85', '#e8aaa0'], ['#d92b20', '#e55a2b', '#a04a42']],
+  gold:   ['Золота',      ['#ffd23f', '#ffe98a', '#e6d9a8'], ['#c99700', '#d9aa00', '#8a762a']]
+};
+
+/** Готові поділи долі: [на скільки частин, [звучить? 1/0 для кожної частини]]. */
+const PS = {
+  none: [1, [1]], eighths: [2, [1, 1]], triplet: [3, [1, 1, 1]], sixteenths: [4, [1, 1, 1, 1]],
+  quint: [5, [1, 1, 1, 1, 1]], sext: [6, [1, 1, 1, 1, 1, 1]], sept: [7, [1, 1, 1, 1, 1, 1, 1]],
+  swing: [3, [1, 0, 1]], dotted: [4, [1, 0, 0, 1]], gallop: [4, [1, 0, 1, 1]], revgallop: [4, [1, 1, 0, 1]],
+  pause3: [3, [1, 1, 0]], q3: [5, [1, 0, 1, 0, 1]], thirty2: [8, [1, 1, 1, 1, 1, 1, 1, 1]],
+  nonet: [9, [1, 1, 1, 1, 1, 1, 1, 1, 1]], dec: [10, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+};
+/** Українські назви поділів (порядок = порядок кнопок). */
+const PN = {
+  none: 'Без поділу', eighths: 'Восьмі', triplet: 'Тріолі', sixteenths: 'Шістнадцяті', quint: 'Квінтолі',
+  sext: 'Секстолі', sept: 'Септолі', swing: 'Свінг', dotted: 'Пунктир', gallop: 'Галоп',
+  revgallop: 'Зворотний галоп', pause3: 'Тріоль з паузою', q3: 'Квінтоль 1-3-5',
+  thirty2: 'Тридцять другі', nonet: 'Нонолі', dec: 'Децимолі'
+};
+/** Готові співвідношення поліритмії [долі, удари 2-го голосу]. */
+const POLY_PRESETS = [[3, 2], [2, 3], [4, 3], [3, 4], [5, 4], [5, 3], [7, 4]];
+
+/** Списки для <select> (ключ = значення data-k або data-o). */
+const OP = {
+  beats: [...Array(16)].map((_, i) => [i + 1, i + 1]),
+  nv: [[1, '1 · ціла'], [2, '2 · половинна'], [4, '4 · чвертна'], [8, '8 · восьма'], [16, '16 · шістнадцята']],
+  sound: [['click', 'Клік'], ['wood', 'Дерево'], ['beep', 'Писк'], ['soft', 'М’який'], ['kick', 'Бас'], ['hat', 'Хет']],
+  cnt: [['b', 'Цілі долі: 1 2 3 4'], ['h', 'Половинні: 1 і 2 і']],
+  vis: [['pend', 'Маятник'], ['ring', 'Коло'], ['bar', 'Смуга'], ['off', 'Без картинки']],
+  theme: [['auto', 'Як у системі'], ['light', 'Світла'], ['dark', 'Темна']]
+};
+// Наповнюємо всі <select> зі списків вище
+$$('select[data-k], select[data-o]').forEach(s => {   // лише селекти зі списків OP (тюнер наповнює свої сам)
+  s.innerHTML = OP[s.dataset.o || s.dataset.k].map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+});
+
+/** Кеш елементів з data-k та повзунків (щоб upd() не шукав їх ~60 разів на секунду). */
+const dataEls = $$('[data-k]');
+dataEls.forEach(e => { e._p = e.dataset.k.split('.'); });
+const rangeEls = $$('input[type=range]');
+
+/** Італійські назви темпів: [верхня межа (не включно), назва] + опис + діапазон для листа. */
+const NM = [[60, 'Largo'], [66, 'Larghetto'], [76, 'Adagio'], [108, 'Andante'], [120, 'Moderato'],
+            [156, 'Allegro'], [176, 'Vivace'], [200, 'Presto'], [999, 'Prestissimo']];
+const TD = ['широко, дуже повільно', 'досить широко', 'повільно, спокійно', 'ходою, у спокійному русі',
+            'помірно', 'жваво, швидко', 'живо, бадьоро', 'дуже швидко', 'якнайшвидше'];
+const TR = NM.map((n, i) => ({ n: n[1], t: TD[i], lo: i ? NM[i - 1][0] : BPM.min, hi: Math.min(n[0] - 1, BPM.max) }));
+
+/** Шаблони за замовчуванням (показуються, доки користувач не збереже свої). */
+const DEFAULT_SONGS = [
+  { name: 'Чотири чверті', s: { bpm: 80, beats: 4, nv: 4, acc: ['f', 'mf', 'mf', 'mf'], sound: 'soft' } },
+  { name: 'Вальс 3/4',     s: { bpm: 90, beats: 3, nv: 4, acc: ['f', 'mf', 'mf'], sound: 'wood' } },
+  { name: 'Три проти двох', s: { bpm: 70, beats: 3, nv: 4, acc: ['f', 'mf', 'mf'], sound: 'wood', pl: { on: true, n: 2, snd: 'soft' } } }
+];
+/** Які поля стану входять до «шаблона» (гучність, тема тощо — ні). */
+const SONG_KEYS = ['bpm', 'beats', 'nv', 'acc', 'sn', 'sm', 'sv', 'sound', 'pl'];
+
+const fmtTime = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); // 75 → «1:15»
+
+
+/* ════════════════════════════════════════════════════════════════════
+   2. СХОВИЩЕ Й ОЧИЩЕННЯ ДАНИХ
+   ════════════════════════════════════════════════════════════════════ */
+
+/** Читає JSON із localStorage; при будь-якій помилці повертає fallback. */
+const storeGet = (key, fallback) => {
+  try { const v = JSON.parse(localStorage.getItem(key)); return v == null ? fallback : v; }
+  catch (e) { return fallback; }
+};
+/** Пише JSON у localStorage; помилки (приватний режим, переповнення) ігнорує. */
+const storeSet = (key, value) => {
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch (e) { if (!storeSet.warned) { storeSet.warned = true; setTimeout(() => toast('Не вдалося зберегти дані: сховище недоступне', 5000), 0); } }
+};
+
+/** sanitize — «митниця» для будь-яких даних зі сховища.
+ *  Приймає що завгодно, повертає ТІЛЬКИ коректні поля (решту відкидає), тож
+ *  зіпсований запис не може зламати застосунок. Також мігрує старі формати:
+ *    sub:'triplet'  → sn/sm;   vis:'both' → маятник+колір;   vis:'color' → без картинки+колір. */
+function sanitize(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const s = Object.assign({}, raw);                 // працюємо з копією, оригінал не чіпаємо
+
+  // — міграція старих версій —
+  if (s.sub) { const p = PS[s.sub] || PS.none; s.sn = p[0]; s.sm = [...p[1]]; }
+  if (s.vis === 'both')       { s.vis = 'pend'; s.tint = true; }
+  else if (s.vis === 'color') { s.vis = 'off';  s.tint = true; }
+  else if ((s.vis === 'pend' || s.vis === 'off') && s.tint === undefined) s.tint = false;
+
+  // — перевірники полів —
+  const isNum = v => typeof v === 'number' && isFinite(v);
+  const num  = (k, a, b, round) => { if (isNum(s[k])) { out[k] = clamp(s[k], a, b); if (round) out[k] = Math.round(out[k]); } };
+  const oneOf = (k, list) => { if (list.includes(s[k])) out[k] = s[k]; };
+
+  num('bpm', BPM.min, BPM.max, true); num('beats', 1, 16, true); num('vol', .4, 1); num('sv', .1, 1); num('lag', -200, 400, true);
+  oneOf('nv', NVS); oneOf('sound', SK); oneOf('vis', ['pend', 'ring', 'bar', 'off']);
+  oneOf('cnt', ['b', 'h']); oneOf('theme', ['auto', 'light', 'dark']); oneOf('pal', Object.keys(PAL));
+  ['voice', 'tint', 'vib', 'flash', 'torch', 'awake'].forEach(k => { if (typeof s[k] === 'boolean') out[k] = s[k]; });
+
+  // наголоси: не більше 16, невідомі значення → 'mf'
+  if (Array.isArray(s.acc) && s.acc.length) out.acc = s.acc.slice(0, 16).map(a => ACC.includes(a) ? a : 'mf');
+  // поділ: довжина sm мусить дорівнювати sn; перша частина завжди звучить
+  if (Number.isInteger(s.sn) && s.sn >= 1 && s.sn <= 16 && Array.isArray(s.sm) && s.sm.length === s.sn) {
+    out.sn = s.sn; out.sm = s.sm.map((x, i) => i ? (x ? 1 : 0) : 1);
+  }
+
+  // вкладені об'єкти pl / tr / rp
+  const nested = (key, fill) => {
+    const p = s[key];
+    if (p && typeof p === 'object') {
+      const r = {};
+      const n = (j, a, b) => { if (isNum(p[j])) r[j] = clamp(Math.round(p[j]), a, b); };
+      if (typeof p.on === 'boolean') r.on = p.on;
+      fill(r, n, p);
+      out[key] = r;
+    }
+  };
+  nested('pl', (r, n, p) => { n('n', 1, 16); if (SK.includes(p.snd)) r.snd = p.snd; });
+  nested('tr', (r, n) => { n('play', 1, 16); n('mute', 1, 16); });
+  nested('rp', (r, n) => { n('step', 1, 30); n('every', 1, 32); n('target', BPM.min, BPM.max); });
+  return out;
+}
+
+/** cleanSong — з будь-чого робить ПОВНИЙ «шаблон» (усі SONG_KEYS), доповнюючи
+ *  відсутнє значеннями за замовчуванням із D. */
+function cleanSong(raw) {
+  const n = sanitize(raw), song = {};
+  SONG_KEYS.forEach(k => { song[k] = clone(k in n ? n[k] : D[k]); });
+  song.pl = Object.assign({}, D.pl, n.pl);
+  return song;
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   3. СТАН ЗАСТОСУНКУ
+   ════════════════════════════════════════════════════════════════════ */
+
+/** S — поточні налаштування (структура — як D). Єдине «джерело правди» для UI. */
+let S = Object.assign(clone(D), sanitize(storeGet('takt.state', {})));
+['tr', 'rp', 'pl'].forEach(k => { S[k] = Object.assign({}, D[k], S[k]); }); // дозаповнюємо вкладені об'єкти
+
+/** Зберігає S із затримкою: під час перетягування upd() викликається десятки разів на секунду.
+ *  При згортанні/закритті записує одразу. */
+const saveState = (() => {
+  let h;
+  const now = () => { clearTimeout(h); storeSet('takt.state', S); };
+  addEventListener('pagehide', now);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) now(); });
+  return () => { clearTimeout(h); h = setTimeout(now, 300); };
+})();
+
+/** Ключ дня для таймера практики — за ЛОКАЛЬНОЮ датою (не UTC). */
+const dayKey = () =>
+  'takt.practice.' + new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+
+let curDayKey = dayKey();                              // ключ дня, який зараз лічимо
+let today = Number(storeGet(curDayKey, 0)) || 0;       // секунд практики за сьогодні
+let sess  = 0;                                         // секунд у поточній сесії
+
+/** Збережені шаблони: [{name, s:{…повний шаблон…}}]. */
+let songs = (() => {
+  const saved = storeGet('takt.songs', null);
+  return (Array.isArray(saved) ? saved : DEFAULT_SONGS)
+    .filter(p => p && typeof p === 'object' && p.s)
+    .map(p => ({ name: String(p.name || 'Без назви').slice(0, 40), s: cleanSong(p.s) }));
+})();
+let curSong = -1;                                      // індекс останнього завантаженого шаблона (-1 = жодного)
+
+/* Стан ВІДТВОРЕННЯ (не зберігається) */
+let ctx;                          // AudioContext (створюється при першому старті — потрібен жест користувача)
+let playing = false;              // чи грає метроном
+let schedTimer, secTimer;         // setInterval планувальника та секундного таймера
+let nextTime = 0;                 // коли (за годинником ctx) прозвучить НАСТУПНА доля
+let beat = 0;                     // індекс наступної долі в такті (0…beats-1)
+let bar = 0;                      // лічильник тактів від старту (для тренажера)
+let evCount = 0;                  // лічильник подій (парність → сторона маятника)
+let rampBars = 0;                 // скільки тактів відіграно з останньої зміни темпу (розгін)
+let visQueue = [];                // черга подій для малювання (див. «Як працює звук»)
+const IDLE_EVENT = { t: 0, d: .6, c: -1, bs: 0, bd: 2.4, i: -1 }; // «порожня» подія до першого удару
+let lastEv = IDLE_EVENT;          // остання показана подія
+let glow = 0, overlay = 0;        // згасаюча яскравість: рамка/кільце та повноекранний шар
+let wakeLock, rafId;              // Wake Lock і id requestAnimationFrame
+let tabIdx = 0;                   // активна вкладка
+let themeApplied;                 // остання застосована «тема+гама» (щоб не смикати кольори й статус-бар даремно)
+let tickAt = 0, tickFrac = 0, lastSave = 0; // облік секунд практики за годинником
+
+
+/* ════════════════════════════════════════════════════════════════════
+   4. КЕШ DOM-ЕЛЕМЕНТІВ (щоб не шукати їх щокадру)
+   ════════════════════════════════════════════════════════════════════ */
+const el = {
+  fl: $('#fl'), kg: null /* створює buildDial() */, hero: $('#hero'), arm: $('.arm'), weight: $('#wt'), phase: $('#phase'),
+  stage: $('#stage'), sheet: $('#tsheet'), main: $('main'), nav: $('nav')
+};
+const cv  = $('#cv');                         // canvas кола/смуги
+const G   = cv.getContext('2d');
+const dotsEl = $('#dots');                    // стовпчики доль
+const dpr = window.devicePixelRatio || 1;     // для різкої картинки на щільних екранах
+let col = {};                                 // кольори героя, прочитані з CSS (кеш для canvas)
+
+
+/* ════════════════════════════════════════════════════════════════════
+   5. ІНТЕРФЕЙС: сповіщення, темп, тема, головна функція upd()
+   ════════════════════════════════════════════════════════════════════ */
+
+/** Показує тимчасове повідомлення знизу (ms — скільки тримати, за замовч. 2.4 с). */
+function toast(msg, ms) {
+  const t = $('#toast');
+  t.textContent = msg; t.classList.add('on');
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => t.classList.remove('on'), ms || 2400);
+}
+
+/** Підганяє масив наголосів під кількість доль (нові долі: перша сильна, інші середні). */
+function fixAcc() {
+  const a = [];
+  for (let i = 0; i < S.beats; i++) a.push(S.acc[i] || (i ? 'mf' : 'f'));
+  S.acc = a;
+  if (beat >= S.beats) beat = 0;
+}
+
+/** ЄДИНИЙ спосіб змінити темп: округлює, обмежує 20…300 і оновлює інтерфейс. */
+function setBpm(v) { S.bpm = clamp(Math.round(v) || S.bpm, BPM.min, BPM.max); upd(); }
+
+/** Читає актуальні кольори героя з CSS для малювання на canvas. */
+function readColors() {
+  const c = getComputedStyle(el.hero);
+  ['ac', 'hi', 'lo', 'ln', 'mu'].forEach(k => { col[k] = c.getPropertyValue('--' + k).trim(); });
+}
+
+/** Чи зараз ефективно світла тема (з урахуванням режиму «Як у системі»). */
+const isLightTheme = () =>
+  S.theme === 'light' || (S.theme === 'auto' && matchMedia('(prefers-color-scheme:light)').matches);
+
+/** Узгоджує «хром» застосунку з темою: колір <meta theme-color> і статус-бар Android (Capacitor). */
+function syncChrome() {
+  const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  const meta = $('meta[name=theme-color]');
+  if (meta && bg) meta.content = bg;
+  const sb = CP.StatusBar;
+  if (sb) try {
+    sb.setBackgroundColor({ color: bg }).catch(() => {});
+    sb.setStyle({ style: isLightTheme() ? 'LIGHT' : 'DARK' }).catch(() => {});
+  } catch (e) {}
+}
+
+/** Колір тексту на акценті: темний на світлому фоні й білий на темному (за яскравістю). */
+const rgbOf = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const relLum = hex => {
+  const [r, g, b] = rgbOf(hex).map(v => { v /= 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); });
+  return .2126 * r + .7152 * g + .0722 * b;
+};
+const contrast = (a, b) => { const x = relLum(a), y = relLum(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+const toHex = rgb => '#' + rgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+/** Колір тексту на акценті: з двох (темний/білий) беремо той, що контрастніший. */
+const onColor = hex => contrast('#1a0e00', hex) >= contrast('#ffffff', hex) ? '#1a0e00' : '#ffffff';
+/** Акцент для ТЕКСТУ на фоні bg: затемнюємо, доки контраст не стане ≥ 4.5 (WCAG AA). */
+const textAccent = (hex, bg) => {
+  if (!/^#[0-9a-f]{6}$/i.test(hex) || !/^#[0-9a-f]{6}$/i.test(bg)) return hex;
+  let c = hex, k = 0;
+  while (contrast(c, bg) < 4.5 && k++ < 20) c = toHex(rgbOf(hex).map(v => v * (1 - k * .05)));
+  return c;
+};
+
+/** Застосовує кольорову гаму S.pal: інтерфейс бере колір під поточну тему,
+ *  «герой» (метроном зверху) завжди темний, тож отримує темні кольори. */
+function applyPalette() {
+  const [, dark, light] = PAL[S.pal] || PAL.orange;
+  const ui = isLightTheme() ? light : dark;
+  const setColors = (node, c) => ['ac', 'hi', 'lo'].forEach((k, i) => node.style.setProperty('--' + k, c[i]));
+  setColors(document.documentElement, ui);
+  setColors(el.hero, dark);
+  document.documentElement.style.setProperty('--on', onColor(ui[0]));
+  const pageBg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  document.documentElement.style.setProperty('--act', textAccent(ui[0], pageBg));
+  readColors();                                     // canvas бере кольори з героя
+}
+
+/** upd() — ГОЛОВНА ФУНКЦІЯ ІНТЕРФЕЙСУ. Викликається після КОЖНОЇ зміни стану S.
+ *  Робить усе: нормалізує стан → перемальовує елементи → зберігає в localStorage.
+ *  Безпечно викликати скільки завгодно разів (важке перебудовує лише при змінах). */
+function upd() {
+  fixAcc();
+
+  // — число BPM і назва темпу —
+  const tempoName = NM.find(n => S.bpm < n[0])[1];
+  $('#bpm').value = S.bpm;
+  $('#sbpm').textContent = S.bpm;
+  $('#nm').textContent = tempoName;
+  $('#nm').setAttribute('aria-label', 'Темп: ' + tempoName + '. Обрати');
+
+  // — стовпчики доль —
+  setHtml($('#dots'), S.acc.map((a, i) =>
+    `<button data-i="${i}" data-a="${a}" aria-label="Доля ${i + 1}: ${AN[a]}"></button>`).join(''));
+
+  // — усі елементи з data-k заповнюємо зі стану (крім того, що зараз редагується) —
+  dataEls.forEach(e => {
+    const v = e._p.reduce((o, k) => o[k], S);
+    if (e.type === 'checkbox') e.checked = v;
+    else if (e !== document.activeElement || e.type === 'range') e.value = v;
+  });
+
+  // — ноти поділу, готові поділи, готові поліритми —
+  setHtml($('#pads'), S.sm.map((on, i) =>
+    `<button data-p="${i}" class="${on ? 'on' : ''}" aria-pressed="${!!on}"${i ? '' : ' disabled'} aria-label="Нота поділу ${i + 1}"></button>`).join(''));
+  setHtml($('#subc'), Object.keys(PN).map(k => {
+    const on = PS[k][0] === S.sn && PS[k][1].join() === S.sm.join();
+    return `<button data-s="${k}" class="${on ? 'on' : ''}" aria-pressed="${on}">${PN[k]}</button>`;
+  }).join(''));
+  setHtml($('#plc'), POLY_PRESETS.map(([a, b]) => {
+    const on = S.pl.on && S.beats === a && S.pl.n === b;
+    return `<button data-r="${a}:${b}" class="${on ? 'on' : ''}" aria-pressed="${on}">${a}:${b}</button>`;
+  }).join(''));
+
+  // — режим героя (маятник / коло / смуга / без картинки) —
+  el.hero.className = 'hero' + (S.vis === 'ring' || S.vis === 'bar' ? ' ' + S.vis : '') + (S.vis === 'pend' ? '' : ' nopend');
+
+  // — тема й кольорова гама (кольори застосовуємо лише при зміні) —
+  if (S.theme === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.dataset.theme = S.theme;
+  if (themeApplied !== S.theme + S.pal) { themeApplied = S.theme + S.pal; applyPalette(); syncChrome(); }
+  $('#palName').textContent = PAL[S.pal][0];
+  setHtml($('#palc'), Object.entries(PAL).map(([k, [name, dark]]) =>
+    `<button class="sw${k === S.pal ? ' on' : ''}" data-c="${k}" style="--c:${dark[0]}" aria-pressed="${k === S.pal}" aria-label="${name}"></button>`).join(''));
+  $('#lagv').textContent = (S.lag > 0 ? '+' : '') + S.lag + ' мс';
+
+  // — підказка розгону (що буде далі) —
+  $('#rpInfo').textContent = S.rp.on
+    ? (S.bpm === S.rp.target
+        ? 'Ціль досягнуто'
+        : `Такт ${rampBars + 1} з ${S.rp.every}, потім ${S.bpm + (S.rp.target > S.bpm ? 1 : -1) * Math.min(S.rp.step, Math.abs(S.rp.target - S.bpm))} BPM`)
+    : '';
+
+  // — тягарець маятника, насічки циферблата, доступність циферблата —
+  el.arm.style.setProperty('--w', (S.bpm - BPM.min) / (BPM.max - BPM.min));   // 0 = тягарець нагорі (повільно), 1 = внизу (швидко)
+  el.weight.setAttribute('aria-valuenow', S.bpm);
+  el.weight.setAttribute('aria-valuetext', S.bpm + ' BPM');
+  $('#kf').setAttribute('transform', `rotate(${S.bpm * 6} 120 120)`);
+  const dial = $('#dring');
+  dial.setAttribute('aria-valuenow', S.bpm);
+  dial.setAttribute('aria-valuetext', S.bpm + ' BPM');
+
+  // — зафарбування доріжок повзунків —
+  rangeEls.forEach(e => {
+    e.style.setProperty('--p', ((e.value - e.min) / (e.max - e.min) * 100) + '%');
+  });
+
+  saveState();
+  if (!playing) paint(0, -1);      // у спокої перемальовуємо canvas (коли граємо — це робить draw())
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   6. АУДІО: майстер-канал, синтез звуків, фоновий вихід
+   ════════════════════════════════════════════════════════════════════
+   Ланцюжок: кожен звук → gain (m) → майстер-gain → компресор (від перевантажень)
+             → вихід. Вихід = динаміки (ctx.destination) на передньому плані
+             або прихований <audio> (bgDest) коли вкладка/застосунок у фоні:
+             так браузери частіше дозволяють звуку грати при вимкненому екрані. */
+
+let master = null;                 // майстер-gain (створюється ліниво, перестворюється при зміні виходу)
+let bgDest = null, bgAudio = null; // MediaStream-вихід і <audio>, що його програє
+let noiseBuf = null;               // буфер шуму для «хета» (створюється один раз)
+
+/** Куди зараз виводити звук. */
+function route() { return document.hidden && bgAudio && !bgAudio.paused ? bgDest : ctx.destination; }
+
+/** Повертає майстер-канал, створюючи його (з компресором) за потреби. */
+function getMaster() {
+  if (!master) {
+    master = ctx.createGain();
+    master.gain.value = 3;   // загальне підсилення; піки гасить компресор-лімітер нижче
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -1; comp.knee.value = 0; comp.ratio.value = 20;
+    comp.attack.value = .001; comp.release.value = .1;
+    master.connect(comp);
+    comp.connect(route());
+  }
+  return master;
+}
+/** Відключає майстер-канал: усі вже заплановані звуки замовкають; наступний звук створить новий. */
+function dropMaster() { if (master) { try { master.disconnect(); } catch (e) {} master = null; } }
+
+/** Готує прихований <audio> для фонового відтворення (один раз). */
+function initBgAudio() {
+  if (bgAudio || !ctx.createMediaStreamDestination) return;
+  try {
+    bgDest = ctx.createMediaStreamDestination();
+    bgAudio = document.createElement('audio');
+    bgAudio.setAttribute('playsinline', '');
+    bgAudio.srcObject = bgDest.stream;
+  } catch (e) { bgAudio = bgDest = null; }
+}
+
+/** snd — планує ОДИН звук.
+ *  @param t     момент (час ctx) початку
+ *  @param v     відносна гучність 0…1 (наголос)
+ *  @param pitch множник висоти (1 — базова)
+ *  @param kind  ключ звуку з SN; без нього — звук із налаштувань */
+function snd(t, v, pitch, kind) {
+  if (v <= 0) return;
+  kind = kind || S.sound;
+  const m = ctx.createGain();
+  m.connect(getMaster());
+  const level = v * 2 * Math.pow(S.vol, 1.2);    // було vol²: мінімум гучніший приблизно в 4 рази, максимум удвічі
+
+  if (kind === 'hat') {                          // хет = короткий високочастотний шум
+    if (!noiseBuf || noiseBuf.sampleRate !== ctx.sampleRate) {
+      noiseBuf = ctx.createBuffer(1, Math.round(ctx.sampleRate * .08), ctx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
+    const buf = noiseBuf;
+    const src = ctx.createBufferSource(), hp = ctx.createBiquadFilter();
+    src.buffer = buf; hp.type = 'highpass'; hp.frequency.value = 6000 * pitch;
+    src.connect(hp); hp.connect(m);
+    m.gain.setValueAtTime(level, t);
+    m.gain.exponentialRampToValueAtTime(.001, t + .05);
+    src.start(t);
+    return;
+  }
+  const [type, freq, dur] = SN[kind] || SN.click; // невідомий ключ → клік
+  const osc = ctx.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq * pitch, t);
+  if (kind === 'kick') osc.frequency.exponentialRampToValueAtTime(40, t + dur); // «падіння» тону = бас
+  m.gain.setValueAtTime(Math.max(level * (type === 'square' ? .5 : 1), .0002), t); // квадрат гучніший — гасимо вдвічі
+  m.gain.exponentialRampToValueAtTime(.001, t + dur);
+  osc.connect(m); osc.start(t); osc.stop(t + dur + .02);
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   7. ПЛАНУВАЛЬНИК УДАРІВ (серце метронома)
+   ════════════════════════════════════════════════════════════════════ */
+
+/** Викликається наприкінці кожного такту: реалізує «Розгін темпу». */
+function onBar() {
+  const r = S.rp;
+  if (!r.on || S.bpm === r.target) return;
+  if (++rampBars >= r.every) {
+    rampBars = 0;
+    let n = S.bpm + (r.target > S.bpm ? 1 : -1) * r.step;
+    if ((r.target - S.bpm) * (r.target - n) <= 0) { n = r.target; toast('Ціль ' + n + ' BPM досягнуто'); } // не «перестрибнути» ціль
+    S.bpm = n;
+  }
+  upd();
+}
+
+/** Голосом промовляє слово w у момент t (час ctx). */
+const say = (t, w) => setTimeout(() => {
+  if (!playing) return;
+  const u = new SpeechSynthesisUtterance(w);
+  u.lang = 'uk-UA'; u.rate = 1.6;
+  speechSynthesis.speak(u);
+}, Math.max(0, (t - ctx.currentTime - VOICE_LEAD) * 1000));
+
+/** sched — планує всі долі, що потраплять у «вікно вперед».
+ *  На передньому плані дивимось на 0.12 с (точно, але таймер часто), у фоні — на 3 с
+ *  (бо таймери у фоні гальмують до ~раз на секунду). */
+function sched() {
+  const lookAhead = document.hidden ? 3 : .12;
+  if (nextTime < ctx.currentTime - .05) nextTime = ctx.currentTime + .03;   // відстали (сон, затримка) — наздоганяємо
+
+  while (nextTime < ctx.currentTime + lookAhead) {
+    const d = 60 / S.bpm * 4 / S.nv;                // тривалість долі в секундах
+    const accent = S.acc[beat] || 'mf';
+    // тренажер: у «тихих» тактах не звучить нічого
+    const silent = S.tr.on && bar % (S.tr.play + S.tr.mute) >= S.tr.play;
+
+    if (!silent) {
+      // Звуки долі та її поділу. i = 0 — сама доля (з наголосом), i > 0 — частини поділу.
+      S.sm.forEach((on, i) => {
+        if (!on) return;
+        const vol   = i ? S.sv : ACC_VOL[accent];
+        const pitch = i ? .8 : accent === 'f' ? 1.25 : accent === 'p' ? .9 : 1;
+        snd(nextTime + i / S.sn * d, vol, pitch);
+      });
+      // Поліритм: другий голос розкладаємо на ВЕСЬ такт, плануємо на першій долі.
+      if (S.pl.on && !beat) {
+        for (let j = 0; j < S.pl.n; j++) snd(nextTime + j / S.pl.n * S.beats * d, .9, j ? 1 : 1.15, S.pl.snd);
+      }
+    }
+
+    // Подія для малювання. У фоні картинку не готуємо (екран і так не видно).
+    // t — коли; d — тривалість; a — наголос; i — індекс долі; c — номер події;
+    // mu — тиша; bs/bd — початок і тривалість такту (для бігунка на колі/смузі).
+    if (!document.hidden) {
+      visQueue.push({ t: nextTime, d, a: accent, i: beat, c: evCount, mu: silent, bs: nextTime - beat * d, bd: S.beats * d });
+    }
+    evCount++;
+
+    // Голосовий рахунок (лише на передньому плані й коли встигає вимовляти)
+    if (S.voice && !silent && !document.hidden && window.speechSynthesis) {
+      const half = S.cnt === 'h';
+      if ((half ? d / 2 : d) >= .37) {
+        say(nextTime, '' + (beat + 1));
+        if (half) say(nextTime + d / 2, 'і');
+      }
+    }
+
+    nextTime += d;
+    if (++beat >= S.beats) { beat = 0; bar++; onBar(); }
+  }
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   8. МАЛЮВАННЯ: коло/смуга на canvas, маятник, спалахи
+   ════════════════════════════════════════════════════════════════════ */
+
+/** paint — малює на canvas «коло» або «смугу» (для 'pend'/'off' лише очищає).
+ *  @param ph частка такту, що минула (0…1) — положення бігунка
+ *  @param bi індекс долі, що грає зараз (-1 — жодної) — вона збільшується */
+let cvW = 0, cvH = 0, cvBlank = false;               // розмір canvas (кеш) і чи він уже чистий
+function measureCv() { cvW = cv.clientWidth; cvH = cv.clientHeight; cvBlank = false; if (cvW && !playing) paint(0, -1); }
+if (window.ResizeObserver) new ResizeObserver(measureCv).observe(cv); else addEventListener('resize', measureCv);
+
+function paint(ph, bi) {
+  if (!cvW) measureCv();                             // перший виклик / вкладка щойно показана
+  const w = cvW, h = cvH;
+  if (!w) return;                                    // вкладка прихована — розміру немає
+  const draws = S.vis === 'ring' || S.vis === 'bar';
+  if (!draws && cvBlank) return;                     // малювати нічого, а полотно вже чисте
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  G.setTransform(dpr, 0, 0, dpr, 0, 0);
+  G.clearRect(0, 0, w, h);
+  cvBlank = !draws;
+  if (!draws) return;
+
+  const N = S.beats, M = S.pl.on ? S.pl.n : 0;        // N доль; M ударів 2-го голосу (0 — немає)
+  const ring = S.vis === 'ring';
+  const TOP = 66;                                     // висота верхньої панелі героя
+  const cx = w / 2, cy = (h + TOP) / 2, R = Math.min(w, h - TOP) / 2 - 14;  // геометрія кола
+  const L = 16, T = w - 32, y1 = h - 84, y2 = h - 40;                       // геометрія смуги (дві доріжки)
+  const R_SIZE = { f: 9, mf: 6.5, p: 4.5, mute: 4 }; // радіус точки долі за наголосом
+  const TWO_PI = 6.2832;
+
+  /** Позиція на візерунку: f — частка такту (0…1), second — чи це доріжка 2-го голосу. */
+  const pos = (f, second) => {
+    const r = second ? R * .66 : R, a = -1.5708 + TWO_PI * f;   // -π/2: початок угорі
+    return ring ? [cx + r * Math.cos(a), cy + r * Math.sin(a)] : [L + T * f, second ? y2 : y1];
+  };
+  /** Точка. big — збільшена (грає зараз); hollow — порожня (долі без звуку). */
+  const dot = (x, y, r, color, big, hollow) => {
+    G.beginPath(); G.arc(x, y, big ? r * 1.4 : r, 0, 7); G.lineWidth = 2;
+    if (hollow) { G.strokeStyle = color; G.stroke(); } else { G.fillStyle = color; G.fill(); }
+  };
+
+  // доріжки (кільця або лінії)
+  G.strokeStyle = col.ln; G.lineWidth = 2; G.beginPath();
+  if (ring) {
+    G.arc(cx, cy, R, 0, 7);
+    if (M) { G.moveTo(cx + R * .66, cy); G.arc(cx, cy, R * .66, 0, 7); }
+  } else {
+    G.moveTo(L, y1); G.lineTo(L + T, y1);
+    if (M) { G.moveTo(L, y2); G.lineTo(L + T, y2); }
+  }
+  G.stroke();
+
+  // долі та їхні частини поділу
+  for (let i = 0; i < N; i++) {
+    S.sm.forEach((on, j) => {                         // дрібні точки поділу
+      if (j && on) { const [x, y] = pos((i + j / S.sn) / N, false); dot(x, y, 2.5, col.mu); }
+    });
+    const a = S.acc[i], [x, y] = pos(i / N, false);   // сама доля
+    dot(x, y, R_SIZE[a], a === 'mute' ? col.mu : col.hi, i === bi, a === 'mute');
+  }
+  // удари 2-го голосу (поліритм); активний — збільшений коротко після свого моменту
+  for (let j = 0; j < M; j++) {
+    const f = j / M, [x, y] = pos(f, true);
+    dot(x, y, 6, col.lo, ph >= f && ph - f < .12);
+  }
+  // бігунок
+  G.strokeStyle = col.ac; G.lineWidth = 3; G.beginPath();
+  if (ring) {
+    const t = -1.5708 + TWO_PI * ph, u = Math.cos(t), v = Math.sin(t), r1 = (M ? R * .66 : R) - 14;
+    G.moveTo(cx + r1 * u, cy + r1 * v); G.lineTo(cx + (R + 8) * u, cy + (R + 8) * v);
+  } else {
+    G.moveTo(L + T * ph, y1 - 18); G.lineTo(L + T * ph, (M ? y2 : y1) + 18);
+  }
+  G.stroke();
+}
+
+/** Нахил стрижня маятника (градуси). Кут запам'ятовуємо: він потрібен, щоб перетягувати тягарець під час гри. */
+let armDeg = 0;
+let lastGlow = 0, lastOv = 0;     // що вже записано в стилі (пишемо лише зміни)
+const reduceMotion = matchMedia('(prefers-reduced-motion:reduce)');  // без руху: ні маятника, ні спалахів, ні кольорових імпульсів
+const setArm = deg => { armDeg = deg; el.arm.style.transform = deg ? `rotate(${deg}deg)` : ''; };
+
+/** «Зараз» для картинки: те, що ВЖЕ чути у динаміках. Годинник аудіо йде наперед на затримку виводу
+ *  (особливо велика в Bluetooth), тому віднімаємо її; решту добирає повзунок «Підлаштування картинки». */
+const visTime = () => ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0) - S.lag / 1000;
+
+/** draw — цикл анімації (requestAnimationFrame). Щокадру:
+ *   1) дістає з visQueue події, час яких настав, і запускає ефекти (спалах, вібрація, ліхтарик);
+ *   2) згасає світіння; 3) повертає маятник; 4) перемальовує canvas.
+ *  Спалах і ліхтарик вимикаються, якщо події частіші за ~3/с (безпека від епілепсії). */
+function draw() {
+  const now = visTime();
+
+  // ліхтарик запізнюється сам по собі, тому його вмикаємо на TORCH_LEAD раніше за решту ефектів
+  if (S.torch) for (const e of visQueue) {
+    if (e.t - TORCH_LEAD > now) break;
+    if (!e.torched) { e.torched = true; if (!e.mu && e.d >= FLASH_MIN_BEAT) torchPulse(); }
+  }
+
+  while (visQueue.length && visQueue[0].t <= now) {
+    const e = visQueue.shift();
+    const slow = e.d >= FLASH_MIN_BEAT;               // чи достатньо повільно для спалаху
+    lastEv = e;
+
+    // підсвітити стовпчик активної долі
+    [...dotsEl.children].forEach((b, i) => b.classList.toggle('on', i == e.i));
+
+    const flash = S.flash && slow && !reduceMotion.matches;
+    glow    = e.mu ? 0 : flash ? .7 : .3;                         // рамка героя + кільце циферблата
+    overlay = e.mu ? 0 : flash ? .7 : S.tint && !reduceMotion.matches ? .3 : 0;           // повноекранний шар
+    el.fl.style.background = flash ? '#fff' : e.a === 'f' ? 'var(--hi)' : 'var(--lo)';
+
+    if (S.vib && !e.mu && e.a !== 'mute') buzz(Math.min(e.a === 'f' ? 110 : e.a === 'mf' ? 80 : 60, e.d * 600));   // мотори телефонів майже не відтворюють імпульси < 50 мс
+    el.phase.textContent = e.mu ? 'Тиша' : '';
+  }
+
+  glow *= .88; overlay *= .88;                                    // експоненційне згасання
+  if (glow < .004) glow = 0;
+  if (overlay < .004) overlay = 0;
+  if (glow !== lastGlow) { lastGlow = glow; el.kg.style.opacity = Math.min(1, glow * 3); el.hero.style.setProperty('--g', glow); }   // пишемо лише зміни
+  if (overlay !== lastOv) { lastOv = overlay; el.fl.style.opacity = overlay; }
+
+  // маятник: косинус дає плавні «зупинки» на краях; парність evCount — сторона
+  if (S.vis === 'pend' && !reduceMotion.matches) {
+    const frac = clamp((now - lastEv.t) / lastEv.d, 0, 1);
+    setArm(26 * Math.cos(Math.PI * (lastEv.c + frac)));
+  }
+
+  paint(clamp((now - lastEv.bs) / lastEv.bd, 0, 1), lastEv.i);
+  rafId = requestAnimationFrame(draw);
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   9. СИСТЕМНІ МОЖЛИВОСТІ: екран, ліхтарик, медіа-сесія, кнопки Старт
+   ════════════════════════════════════════════════════════════════════ */
+
+/** Wake Lock: не даємо екрану згаснути, поки грає (якщо ввімкнено «Не вимикати екран»). */
+async function syncWake() {
+  try {
+    if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+    if (playing && S.awake && navigator.wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      if (!playing || !S.awake) { await wakeLock.release(); wakeLock = null; } // умови змінились, поки чекали
+    }
+  } catch (e) {}
+}
+
+/** Усі кнопки Старт/Стоп (клас .pl): круглу на циферблаті перемикаємо класом, інші — текстом. */
+function syncPlayButtons() {
+  $$('.pl').forEach(b => {
+    if (b.classList.contains('rd')) { b.classList.toggle('on', playing); b.setAttribute('aria-label', playing ? 'Стоп' : 'Старт'); }
+    else b.textContent = playing ? 'Стоп' : 'Старт';
+  });
+}
+
+/** Медіа-сесія: кнопки Play/Pause на екрані блокування й у навушниках. */
+function setMediaSession(on) {
+  if (!('mediaSession' in navigator)) return;
+  try {
+    const m = navigator.mediaSession;
+    if (on) {
+      m.metadata = new MediaMetadata({ title: 'Метроном', artist: 'Такт' });
+      m.setActionHandler('play',  () => { if (!playing) start(); });
+      m.setActionHandler('pause', () => { if (playing) stop(); });
+    }
+    m.playbackState = on ? 'playing' : 'paused';
+  } catch (e) {}
+}
+
+/** Вібрація на ms мс: плагін Haptics (APK) або navigator.vibrate (браузер).
+ *  Повертає false, якщо вібрувати нічим. */
+function buzz(ms) {
+  if (CP.Haptics) {
+    try { Promise.resolve(CP.Haptics.vibrate({ duration: ms })).catch(() => {}); return true; } catch (e) {}
+  }
+  try { return !!(navigator.vibrate && navigator.vibrate(ms)); } catch (e) { return false; }
+}
+
+/** Чи сторінку відкрито у вбудованому вікні (перегляд у чаті/редакторі) — там мікрофон і вібрація зазвичай заблоковані. */
+const EMBEDDED = (() => { try { return window.self !== window.top; } catch (e) { return true; } })();
+/** WebView чужої програми (напр. вбудований перегляд файлів): мікрофон і камера туди зазвичай не передаються. Наш власний APK (Capacitor) сюди не входить. */
+const FOREIGN_WEBVIEW = /;\s*wv\)/.test(navigator.userAgent) && !(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+const EMBED_HINT = EMBEDDED ? ' Схоже, сторінку відкрито у вбудованому вікні (перегляд): там мікрофон і вібрація зазвичай заблоковані. Відкрийте файл у браузері на телефоні або встановіть APK.' : '';
+
+/** Відкриває мікрофон/камеру. Саме тут браузер (або Android) показує вікно «Дозволити?». */
+function getMedia(constraints) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error('no-api'));
+  return navigator.mediaDevices.getUserMedia(constraints);
+}
+
+/** Зрозуміле пояснення, чому не вийшло відкрити мікрофон/камеру. what — «мікрофон» або «камеру». */
+function mediaError(e, what) {
+  const n = e && e.name, msg = e && e.message;
+  if (msg === 'no-torch') return 'На цьому пристрої ліхтарик недоступний з програми.';
+  if (msg === 'no-api')   return window.isSecureContext
+    ? `Цей браузер не дає доступу до: ${what}.` + EMBED_HINT
+    : `Браузер не дає доступу до: ${what}, бо сторінку відкрито без https. У встановленому застосунку (APK) це працюватиме.` + EMBED_HINT;
+  if (n === 'NotAllowedError' || n === 'SecurityError')
+    return `Немає дозволу на ${what}.` + EMBED_HINT;
+  if (n === 'NotFoundError' || n === 'OverconstrainedError') return `Не знайдено: ${what}.`;
+  if (n === 'NotReadableError') return `Не вдалося відкрити ${what}: пристрій зайнятий іншою програмою.`;
+  return `Не вдалося відкрити ${what}.`;
+}
+
+/* ───── Вікно дозволу: пояснюємо, навіщо доступ, ДО системного запиту; при відмові пропонуємо спробувати ще ───── */
+let permResolve = null;                              // закрити поточне вікно як «ні» (Escape / кнопка «Назад»)
+function askDialog({ title, text, yes = 'Дозволити', no = 'Не зараз' }) {
+  return new Promise(res => {
+    const dlg = $('#permDlg'), prev = document.activeElement;
+    $('#pdT').textContent = title; $('#pdX').textContent = text;
+    $('#pdYes').textContent = yes; $('#pdNo').textContent = no; $('#pdNo').hidden = !no;
+    const done = v => { permResolve = null; dlg.classList.remove('on'); lockBackground(); if (prev && prev.focus) prev.focus(); res(v); };
+    permResolve = done;
+    $('#pdYes').onclick = () => done(true); $('#pdNo').onclick = () => done(false);
+    dlg.classList.add('on'); lockBackground(); $('#pdYes').focus();
+  });
+}
+async function permState(name) {
+  try { return (await navigator.permissions.query({ name })).state; } catch (e) { return 'unknown'; }
+}
+const blockedDialog = what => askDialog({ title: 'Доступ заблоковано', yes: 'Зрозуміло', no: '',
+  text: `Дозвіл на ${what} вимкнено, тож вікно запиту більше не з’являється. Увімкніть його в налаштуваннях сайту (значок біля адреси) або застосунку (Налаштування → Застосунки → Такт → Дозволи) і спробуйте ще раз.` });
+/** Перед запитом доступу: true — можна просити; false — скасовано або недоступно. */
+async function ensureAccess(name, what, title, text) {
+  if (location.protocol === 'content:') {            // файл відкрито з пам’яті телефона: Chrome не дає запитувати мікрофон/камеру
+    await askDialog({ title: 'Тут це недоступно', yes: 'Зрозуміло', no: '',
+      text: `Chrome не дозволяє запитувати ${what} для файла, відкритого з пам’яті телефона (адреса content://). У встановленому застосунку (APK) або на сторінці за https-адресою вікно дозволу з’явиться.` });
+    return false;
+  }
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) { await failDialog(new Error('no-api'), what, name); return false; }
+  const st = await permState(name);
+  if (st === 'granted') return true;
+  if (st === 'denied') { await blockedDialog(what); return false; }
+  return askDialog({ title, text });                 // після «Дозволити» одразу з’явиться системне вікно
+}
+/** Після помилки доступу: пояснення або «Спробувати ще» (retry). */
+async function failDialog(e, what, name, retry) {
+  const n = e && e.name;
+  if (e && e.message === 'no-api') { await askDialog({ title: 'Тут це недоступно', text: mediaError(e, what), yes: 'Зрозуміло', no: '' }); return; }
+  if (n === 'NotAllowedError' || n === 'SecurityError') {
+    if (FOREIGN_WEBVIEW) {                           // перегляд усередині іншої програми: повтор нічого не змінить
+      await askDialog({ title: 'Тут це недоступно', yes: 'Зрозуміло', no: '',
+        text: `Цей перегляд вбудований в іншу програму й не передає доступ до: ${what}. Відкрийте файл у Chrome за https-адресою або встановіть застосунок (APK): там з’явиться вікно дозволу.` });
+      return;
+    }
+    if ((await permState(name)) === 'denied') return blockedDialog(what);
+    const again = await askDialog({ title: 'Доступ не надано', text: `Без дозволу на ${what} ця функція не працює.`, yes: 'Ще раз', no: 'Скасувати' });
+    if (again && retry) retry();
+    return;
+  }
+  toast(mediaError(e, what), 5000);
+}
+
+/* Ліхтарик: тримаємо потік камери й імпульсом вмикаємо/вимикаємо torch. */
+let torchStream = null, torchTrack = null, torchBusy = false;
+
+/** Відкриває камеру й перевіряє, чи є ліхтарик. Якщо ні — кидає помилку (її пояснює mediaError). */
+let torchOpening = null;                            // обіцянка відкриття (щоб не відкривати камеру двічі одночасно)
+function torchOpen() {
+  if (torchTrack) return Promise.resolve();
+  return torchOpening || (torchOpening = torchOpenRaw().finally(() => { torchOpening = null; }));
+}
+async function torchOpenRaw() {
+  if (torchTrack) return;
+  const stream = await getMedia({ video: { facingMode: { ideal: 'environment' } } });
+  const track = stream.getVideoTracks()[0];
+  const caps = track.getCapabilities ? track.getCapabilities() : {};
+  if (!caps.torch) { stream.getTracks().forEach(x => x.stop()); throw new Error('no-torch'); }
+  torchStream = stream; torchTrack = track;
+}
+function torchClose() {
+  if (torchStream) torchStream.getTracks().forEach(x => x.stop());
+  torchStream = torchTrack = null; torchBusy = false;
+}
+/** Короткий (50 мс) спалах ліхтарика. torchBusy не дає накладати імпульси. */
+function torchPulse() {
+  if (!torchTrack || torchBusy) return;
+  torchBusy = true;
+  torchTrack.applyConstraints({ advanced: [{ torch: true }] }).then(() => setTimeout(() => {
+    const t = torchTrack;
+    if (!t) { torchBusy = false; return; }
+    t.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {}).then(() => { torchBusy = false; });
+  }, 50)).catch(() => { torchBusy = false; });
+}
+/** Користувач увімкнув «Ліхтарик»: пробуємо відкрити; якщо не вийшло — вимикаємо опцію. */
+async function torchTry(skipAsk) {
+  try {
+    if (!skipAsk && !(await ensureAccess('camera', 'камеру', 'Ліхтарику потрібна камера', 'Спалах камери працює як ліхтарик у такт метроному. Зображення не записується й нікуди не передається.'))) { S.torch = false; upd(); return; }
+    await torchOpen();
+    if (!playing) torchClose();                    // лише перевірка — камеру не тримаємо без потреби
+  } catch (e) {
+    S.torch = false; upd();
+    failDialog(e, 'камеру', 'camera', () => { S.torch = true; upd(); torchTry(true); });
+  }
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   10. СТАРТ / СТОП / ТАЙМЕР ПРАКТИКИ
+   ════════════════════════════════════════════════════════════════════ */
+
+/** Облік секунд практики. Рахуємо за годинником Date.now(), а не за кількістю
+ *  викликів, бо у фоні setInterval може спізнюватись. Не більше 60 с за раз. */
+function tick() {
+  const n = Date.now();
+  tickFrac += Math.min(n - tickAt, 6e4); tickAt = n;
+  const s = Math.floor(tickFrac / 1000);
+  if (!s) return;
+  tickFrac -= s * 1000; sess += s; today += s;
+  $('#ses').textContent = fmtTime(sess);
+  $('#tod').textContent = fmtTime(today);
+  if (n - lastSave > 5000) { lastSave = n; storeSet(curDayKey, today); }   // зберігаємо раз на ~5 с
+}
+
+/** Запуск. Мусить викликатись із жесту користувача (правило браузерів для аудіо). */
+function start() {
+  if (playing) return;
+  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  initBgAudio();
+  if (bgAudio) { const p = bgAudio.play(); if (p && p.catch) p.catch(() => {}); }
+  setMediaSession(true);
+
+  // опівночі «сьогодні» змінюється — переходимо на новий ключ дня
+  const k = dayKey();
+  if (k !== curDayKey) { curDayKey = k; today = Number(storeGet(curDayKey, 0)) || 0; $('#tod').textContent = fmtTime(today); }
+
+  playing = true;
+  beat = 0; bar = 0; evCount = 0; rampBars = 0; visQueue = []; lastEv = IDLE_EVENT;
+  nextTime = ctx.currentTime + .08;
+  schedTimer = setInterval(sched, document.hidden ? 500 : 25);
+  tickAt = lastSave = Date.now();                  // tickFrac не обнуляємо: дробові секунди не губляться між запусками
+  secTimer = setInterval(tick, 1000);
+  syncWake(); syncPlayButtons();
+  if (S.torch) torchTry();
+  draw();
+}
+
+/** Зупинка: гасимо таймери, звук, ефекти; зберігаємо практику; повертаємо інтерфейс у спокій. */
+function stop() {
+  if (!playing) return;
+  playing = false;
+  tick();                                           // дорахувати час практики до зупинки
+  torchClose();
+  if (bgAudio) bgAudio.pause();
+  setMediaSession(false);
+  dropMaster();                                     // обрізаємо вже заплановані звуки
+  try { ctx && ctx.suspend(); } catch (e) {}
+  clearInterval(schedTimer); clearInterval(secTimer); cancelAnimationFrame(rafId);
+  storeSet(curDayKey, today);
+  try { speechSynthesis.cancel(); } catch (e) {}
+  visQueue = []; glow = overlay = lastGlow = lastOv = 0;
+  el.fl.style.opacity = 0; el.kg.style.opacity = 0;
+  el.hero.style.setProperty('--g', 0);
+  setArm(0);
+  $$('#dots button').forEach(b => b.classList.remove('on'));
+  el.phase.textContent = '';
+  syncWake(); syncPlayButtons(); paint(0, -1);
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   11. ОБРОБНИКИ ПОДІЙ
+   ════════════════════════════════════════════════════════════════════ */
+
+/* ───── Старт/Стоп (усі кнопки з класом .pl) ───── */
+$$('.pl').forEach(b => { b.onclick = () => playing ? stop() : start(); });
+
+/* ───── Фон/передній план ─────
+   Коли вкладка ховається, переключаємо вихід звуку на <audio> і збільшуємо вікно
+   планування; при поверненні — навпаки, і перезапускаємо малювання. */
+document.addEventListener('visibilitychange', () => {
+  if (!playing) { if (!document.hidden) syncWake(); return; }
+  clearInterval(schedTimer);
+  dropMaster();                                     // перестворимо канал на правильному виході
+  if (document.hidden) {
+    schedTimer = setInterval(sched, 500); sched();
+  } else {
+    visQueue = []; beat = 0; nextTime = ctx.currentTime + .08;
+    schedTimer = setInterval(sched, 25);
+    syncWake(); cancelAnimationFrame(rafId); draw();
+  }
+});
+
+/* ───── Універсальний обробник усіх елементів з data-k ─────
+   «data-k="pl.n"» означає S.pl.n. Беремо значення з елемента, кладемо в стан,
+   робимо потрібні побічні дії для окремих ключів, викликаємо upd(). */
+/** Записує значення v елемента el_ у стан за шляхом data-k, виконує побічні дії й оновлює інтерфейс. */
+function applyKey(el_, v) {
+  const key = el_.dataset.k;
+  const path = key.split('.'), last = path.pop();
+  path.reduce((o, k) => o[k], S)[last] = v;         // записали у стан за шляхом
+
+  // — побічні дії для окремих налаштувань —
+  if (key === 'vib' && v) {
+    if (!buzz(250)) { S.vib = false; toast('Вібрація недоступна: немає дозволу VIBRATE в застосунку або пристрій її не підтримує (iPhone).' + EMBED_HINT, 7000); }
+    else toast('Пробна вібрація. Якщо не відчули, дивіться «Діагностика» внизу цієї вкладки.', 5000);
+  }
+  if (key === 'voice' && v && !window.speechSynthesis) { S.voice = false; toast('Голос недоступний на цьому пристрої'); }
+  if (key === 'flash' && v) toast('Увага: миготіння небезпечне при світлочутливій епілепсії. На швидкому темпі спалах вимикається.', 5000);
+  if (key === 'torch') { if (v) torchTry(); else torchClose(); }
+  if (key === 'awake') syncWake();
+  if (key === 'rp.on') rampBars = 0;
+  upd();
+}
+document.addEventListener('input', e => {
+  const el_ = e.target, key = el_.dataset && el_.dataset.k;
+  if (!key) return;
+  let v = el_.type === 'checkbox' ? el_.checked : el_.dataset.n != null ? +el_.value : el_.value;
+  if (typeof v === 'number') {
+    if (isNaN(v)) return;                           // поле очищене — чекаємо, поки введуть
+    if (el_.type === 'number') v = Math.round(v);
+    if (typeof el_.min === 'string' && el_.min !== '' && (v < +el_.min || v > +el_.max)) return;   // під час набору в стан іде лише коректне; решту виправить change
+  }
+  applyKey(el_, v);
+});
+/* Поле числа втратило фокус / Enter: порожнє → лишаємо поточне, поза межами → затискаємо. */
+document.addEventListener('change', e => {
+  const el_ = e.target;
+  if (!el_.dataset || !el_.dataset.k || el_.type !== 'number') return;
+  const cur = el_.dataset.k.split('.').reduce((o, k) => o[k], S);
+  let v = el_.value === '' ? NaN : +el_.value;
+  v = isNaN(v) ? cur : clamp(Math.round(v), +el_.min, +el_.max);
+  el_.value = v;
+  applyKey(el_, v);
+});
+
+/* ───── Жести-перетягування: спільний «двигун» ─────
+   onDrag(вузол, {start, move, end}) бере на себе pointer capture і мультитач
+   (діє один палець). start(e) може повернути false — тоді жест відхилено. */
+function onDrag(node, { start, move, end }) {
+  let id = null;
+  node.addEventListener('pointerdown', e => {
+    if (id !== null || start(e) === false) return;
+    id = e.pointerId; e.preventDefault(); node.setPointerCapture(id);
+  });
+  node.addEventListener('pointermove', e => { if (e.pointerId === id && move) move(e); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(t => node.addEventListener(t, e => {
+    if (e.pointerId !== id) return;
+    id = null; if (end) end();
+  }));
+}
+/** Клавіші ←→↑↓ PageUp/PageDown → крок темпу (для циферблата й тягарця). */
+const keyStep = e => ({ ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 })[e.key];
+
+/* ───── Циферблат ─────
+   • зовнішнє кільце (за межею центральної «таблетки», DIAL.rIn) — обертання змінює темп (6° = 1 BPM);
+   • ліва/права половина центру — −1/+1 BPM, утримання повторює;
+   • коліщатко миші та клавіші. */
+/** Малює SVG циферблата за розмірами DIAL (кільце, насічки, таблетка, підсвітка половин, знаки −/+). */
+function buildDial() {
+  const { c, rOut, rIn, tickR, signX } = DIAL;
+  const half = sweep => `M${c} ${c - rIn}A${rIn} ${rIn} 0 0 ${sweep} ${c} ${c + rIn}Z`;   // 0 — ліва, 1 — права половина
+  let ticks = '';                                    // 60 насічок: кожна 5-та довша, нульова — акцентна
+  for (let i = 0; i < 60; i++) {
+    const long = i % 5 === 0, zero = !i, len = zero ? 28 : long ? 20 : 12;
+    ticks += `<line x1="${c}" y1="${c - tickR}" x2="${c}" y2="${c - tickR + len}" stroke="${zero ? 'var(--ac)' : long ? 'var(--tx)' : 'var(--mu)'}" stroke-width="${zero ? 5 : long ? 3 : 2}" stroke-linecap="round" transform="rotate(${i * 6} ${c} ${c})"/>`;
+  }
+  $('#dsvg').innerHTML = `
+   <defs>
+    <radialGradient id="gb" cx="50%" cy="35%" r="70%"><stop offset="0" style="stop-color:var(--k1)"/><stop offset="1" style="stop-color:var(--k2)"/></radialGradient>
+    <radialGradient id="gf" cx="40%" cy="30%" r="80%"><stop offset="0" style="stop-color:var(--k1)"/><stop offset="1" style="stop-color:var(--k2)"/></radialGradient>
+   </defs>
+   <circle cx="${c}" cy="${c}" r="${rOut}" fill="url(#gb)" stroke="var(--ln)" stroke-width="2"/>
+   <circle id="kg" cx="${c}" cy="${c}" r="${rOut}" fill="none" stroke="var(--ac)" stroke-width="5"/>
+   <g id="kf">${ticks}</g>
+   <circle cx="${c}" cy="${c}" r="${rIn}" fill="url(#gf)" stroke="var(--ln)" stroke-width="2"/>
+   <path id="hl" d="${half(0)}"/><path id="hr" d="${half(1)}"/>
+   <text x="${c - signX}" y="${c + 10}">−</text><text x="${c + signX}" y="${c + 10}">+</text>
+   <path d="M${c - 12} 2h24l-12 18z" fill="var(--ac)"/>`;
+  el.kg = $('#kg');
+}
+buildDial();
+
+const dialEl = $('#dial');
+let dialAngle = null;           // останній кут пальця (null — не обертаємо)
+let dialValue = 0;              // накопичений темп під час обертання (дробовий)
+let dialHoldT, dialRepT;        // таймери автоповтору при утриманні
+
+const dialStop = () => { clearTimeout(dialHoldT); clearTimeout(dialRepT); dialAngle = null; dialEl.classList.remove('l', 'r'); };
+/** Кут у градусах від центру циферблата до точки дотику. */
+const dialAng = e => {
+  const r = dialEl.getBoundingClientRect();
+  return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
+};
+onDrag(dialEl, {
+  start(e) {
+    if (e.target.closest('button')) return false;          // кнопка Старт/Стоп — окрема
+    const r = dialEl.getBoundingClientRect(), R = r.width / 2;
+    const dx = e.clientX - (r.left + R), dy = e.clientY - (r.top + r.height / 2), dist = Math.hypot(dx, dy);
+    if (dist > R) return false;                            // кути квадрата поза колом — ігноруємо
+    dialStop();
+    if (dist > R * DIAL.rIn / DIAL.c) { dialAngle = dialAng(e); dialValue = S.bpm; return; }   // кільце → обертання
+    const dir = dx < 0 ? -1 : 1;                           // центр → крок вліво/вправо
+    dialEl.classList.add(dir < 0 ? 'l' : 'r');
+    const repeat = () => { setBpm(S.bpm + dir); dialRepT = setTimeout(repeat, 80); };
+    setBpm(S.bpm + dir);
+    dialHoldT = setTimeout(repeat, 420);                   // автоповтор стартує після 0.42 с утримання
+  },
+  move(e) {
+    if (dialAngle === null) return;
+    const a = dialAng(e);
+    let d = a - dialAngle;
+    if (d > 180) d -= 360; if (d < -180) d += 360;         // перехід через ±180°
+    dialAngle = a;
+    dialValue = clamp(dialValue + d / 6, BPM.min, BPM.max);
+    setBpm(dialValue);
+  },
+  end: dialStop
+});
+dialEl.addEventListener('wheel', e => { e.preventDefault(); setBpm(S.bpm + (e.deltaY < 0 ? 1 : -1)); }, { passive: false });
+
+/* ───── Тягарець маятника ─────
+   Тягнемо вгору/вниз уздовж стрижня: вище — повільніше, нижче — швидше (як на справжньому).
+   Працює й під час гри: відстань рахується вздовж ПОТОЧНОГО нахилу стрижня (armDeg). */
+let wRange, wGrab = 0;           // межі ходу тягарця (px від осі) і зсув пальця відносно його центра
+/** Відстань (px) від осі маятника до точки дотику вздовж стрижня. */
+function armDist(e) {
+  const r = el.hero.getBoundingClientRect(), a = armDeg * Math.PI / 180;
+  return (e.clientX - (r.left + r.width / 2)) * Math.sin(a) - (e.clientY - (r.bottom - el.hero.clientTop)) * Math.cos(a);
+}
+/** Відстань центра тягарця від осі: slow — при BPM.min (нагорі), fast — при BPM.max (унизу).
+ *  Відступи беремо з CSS (--wt, --wb), розміри — з DOM, тож зміни стилів підхоплюються самі. */
+function weightRange() {
+  const cs = getComputedStyle(el.arm), H = el.arm.offsetHeight, h = el.weight.offsetHeight;
+  const pt = parseFloat(cs.getPropertyValue('--wt')), pb = parseFloat(cs.getPropertyValue('--wb'));
+  const slow = H - pt - h / 2;
+  return { slow, fast: slow - (H - pt - pb) };
+}
+/** Частка ходу (0…1) за поточним темпом. */
+const weightPos = () => (S.bpm - BPM.min) / (BPM.max - BPM.min);
+onDrag(el.weight, {
+  start(e) {
+    wRange = weightRange();
+    wGrab = armDist(e) - (wRange.slow - weightPos() * (wRange.slow - wRange.fast));   // щоб тягарець не «стрибав» під пальцем
+    el.weight.classList.add('drag');
+  },
+  move(e) {
+    const w = clamp((wRange.slow - (armDist(e) - wGrab)) / (wRange.slow - wRange.fast), 0, 1);
+    setBpm(BPM.min + w * (BPM.max - BPM.min));
+  },
+  end: () => el.weight.classList.remove('drag')
+});
+
+/* Клавіатура й доступність: обидва «повзунки» мають однакові межі та кроки */
+[$('#dring'), el.weight].forEach(n => {
+  n.setAttribute('aria-valuemin', BPM.min); n.setAttribute('aria-valuemax', BPM.max);
+  n.addEventListener('keydown', e => {
+    if (e.key === 'Home') { e.preventDefault(); return setBpm(BPM.min); }
+    if (e.key === 'End')  { e.preventDefault(); return setBpm(BPM.max); }
+    const k = keyStep(e); if (k) { e.preventDefault(); setBpm(S.bpm + k); }
+  });
+});
+
+/* ───── Діалоги (лист темпу, «Сцена»): фон недосяжний, фокус повертається ─────
+   inert на <main> і <nav> не дає табом/читалкою потрапити «під» діалог. */
+let sheetReturnFocus = null;
+const HAS_INERT = 'inert' in HTMLElement.prototype;   // Chrome 102+; у старих WebView — aria-hidden + ручна пастка фокуса
+const lockBackground = () => {
+  const open = el.sheet.classList.contains('on') || el.stage.classList.contains('on') || $('#permDlg').classList.contains('on');
+  if (HAS_INERT) el.main.inert = el.nav.inert = open;
+  else [el.main, el.nav].forEach(n => { if (open) n.setAttribute('aria-hidden', 'true'); else n.removeAttribute('aria-hidden'); });
+};
+document.addEventListener('keydown', e => {          // без inert: Tab не виходить за межі відкритого діалога
+  if (HAS_INERT || e.key !== 'Tab') return;
+  const dlg = $('#permDlg').classList.contains('on') ? $('#permDlg') : el.sheet.classList.contains('on') ? el.sheet : el.stage.classList.contains('on') ? el.stage : null;
+  if (!dlg) return;
+  const f = [...dlg.querySelectorAll('button')].filter(x => !x.disabled);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1], act = document.activeElement;
+  if (!dlg.contains(act)) { e.preventDefault(); first.focus(); }
+  else if (e.shiftKey && act === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && act === last) { e.preventDefault(); first.focus(); }
+});
+
+/* ───── Лист вибору темпу ───── */
+function openTempoSheet() {
+  $('#tlist').innerHTML = TR.map(r =>
+    `<button class="tr${S.bpm >= r.lo && S.bpm <= r.hi ? ' on' : ''}" data-lo="${r.lo}"><div class="tn"><b>${r.n}</b><span>${r.t}</span></div><em>${r.lo}–${r.hi}</em></button>`).join('');
+  sheetReturnFocus = document.activeElement;
+  el.sheet.classList.add('on'); lockBackground();
+  const cur = $('#tlist .on') || $('#tlist button');   // прокручуємо до поточного темпу й фокусуємо
+  if (cur) { cur.scrollIntoView({ block: 'center' }); cur.focus(); }
+}
+function closeTempoSheet() {
+  el.sheet.classList.remove('on'); lockBackground();
+  if (sheetReturnFocus && sheetReturnFocus.focus) sheetReturnFocus.focus();
+  sheetReturnFocus = null;
+}
+$('#nm').onclick = openTempoSheet;
+$('#tshX').onclick = closeTempoSheet;
+el.sheet.onclick = e => {
+  const b = e.target.closest('[data-lo]');
+  if (b) { setBpm(+b.dataset.lo); closeTempoSheet(); }            // вибір назви → нижня межа діапазону
+  else if (!e.target.closest('.sheet')) closeTempoSheet();        // клік повз лист — закрити
+};
+
+/* ───── Наголоси: тап на стовпчик крутить 'f' → 'mf' → 'p' → 'mute' → 'f' ───── */
+$('#dots').onclick = e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const i = +b.dataset.i;
+  S.acc[i] = ACC[(ACC.indexOf(S.acc[i]) + 1) % 4];
+  upd();
+};
+
+/* ───── Тап-темп: середнє по останніх 7 тапах; викиди (>35% від медіани) відкидаються ───── */
+let taps = [];
+$('#tap').onclick = () => {
+  const now = performance.now();
+  if (taps.length && now - taps[taps.length - 1] > 2000) taps = [];   // пауза >2 с — починаємо заново
+  taps.push(now); taps = taps.slice(-7);
+  if (taps.length > 1) {
+    const iv = taps.slice(1).map((t, i) => t - taps[i]);              // інтервали між тапами
+    const median = [...iv].sort((a, b) => a - b)[iv.length >> 1];
+    const good = iv.filter(x => Math.abs(x - median) <= median * .35);
+    setBpm(60000 / (good.reduce((a, b) => a + b) / good.length));
+  } else toast('Тапайте в такт ще раз');
+};
+
+/* ───── Тюнер ─────
+   Мікрофон → AnalyserNode → detectPitch() (алгоритм YIN) → нота, нотний стан (бас + скрипковий ключ),
+   відхилення в центах. Налаштування — у TN. */
+const TN = {
+  a4: 440, minHz: 40,
+  names: ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'],
+  step: [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6],        // номер ноти C…B для кожного з 12 півтонів
+  // dBottom — діатонічний номер ноти на нижній лінії (octave*7 + 0…6); line — лінія (з 0 знизу), на якій стоїть «ключ»
+  clefs: { bass: { glyph: '𝄢', dBottom: 18, line: 3 }, treble: { glyph: '𝄞', dBottom: 30, line: 1 } }
+};
+const STAFF = { y0: 110, gap: 12 };   // нижня лінія та відстань між лініями (одиниці viewBox 120×160)
+/* Контури ключів. Символи 𝄞 𝄢 не використовуємо: у різних шрифтах вони мають різні розміри й зсув (ключ «їздив»). */
+TN.clefs.bass.path = '<path d="M16 74C16 62 38 60 38 74C38 88 28 100 12 108" fill="none" stroke="var(--tx)" stroke-width="2.6" stroke-linecap="round"/><circle cx="16" cy="74" r="3.6" fill="var(--tx)" stroke="none"/><circle cx="44" cy="68" r="2.3" fill="var(--tx)" stroke="none"/><circle cx="44" cy="80" r="2.3" fill="var(--tx)" stroke="none"/>';
+TN.clefs.treble.path = '<path d="M24 122C24 128 16 128 16 121C16 116 23 115 26 119L31 60C32 48 40 44 42 52C44 62 28 70 20 84C14 96 22 106 32 104C40 102 40 90 30 90C24 90 20 96 23 101" fill="none" stroke="var(--tx)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>';
+const tuner = { ac: null, an: null, stream: null, buf: null, raf: 0, last: 0, f: 0, seen: 0, busy: false, key: undefined };
+
+/** YIN: частота (Гц) основного тону або 0, якщо сигнал тихий/неперіодичний. */
+function detectPitch(buf, sr) {
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+  const rms = Math.sqrt(sum / buf.length);
+  detectPitch.rms = rms;                                 // для підказки «тихо / не визначено»
+  if (rms < .004) return 0;                              // тиша (поріг знижено: сирий мікрофон телефона дає слабкий сигнал)
+  const W = buf.length >> 1, tMin = Math.floor(sr / 1500), tMax = Math.min(W - 2, Math.floor(sr / TN.minHz));
+  if (!detectPitch.d || detectPitch.d.length < tMax + 2) detectPitch.d = new Float32Array(tMax + 2);   // буфер використовуємо повторно
+  const d = detectPitch.d; let run = 0;
+  for (let t = 1; t <= tMax + 1; t++) {
+    let s = 0;
+    for (let j = 0; j < W; j++) { const x = buf[j] - buf[j + t]; s += x * x; }
+    run += s; d[t] = s * t / run;                        // нормована за середнім різниця
+  }
+  for (let t = tMin; t < tMax; t++) {
+    if (d[t] >= .15) continue;
+    while (t + 1 < tMax && d[t + 1] < d[t]) t++;         // спускаємось у мінімум
+    const a = d[t - 1], b = d[t], c = d[t + 1], den = a - 2 * b + c;
+    return sr / (t + (den ? (a - c) / (2 * den) : 0));   // параболічна інтерполяція
+  }
+  return 0;
+}
+
+/** Малює нотний стан: 5 ліній, ключ, а за наявності ноти (діатонічний номер d) — головку, допоміжні лінії та дієз. */
+function drawStaff(svg, clef, d, sharp) {
+  const { y0, gap } = STAFF, half = gap / 2, c = TN.clefs[clef], ledger = k => `<line x1="58" x2="86" y1="${y0 - k * half}" y2="${y0 - k * half}"/>`;
+  let h = '';
+  for (let i = 0; i < 5; i++) h += `<line x1="6" x2="114" y1="${y0 - i * gap}" y2="${y0 - i * gap}"/>`;
+  h += c.path;                                           // ключ — завжди SVG-контур (однаковий на будь-якому пристрої)
+  const s = d === null ? null : d - c.dBottom;           // позиція в півкроках від нижньої лінії
+  if (s !== null && s >= -8 && s <= 18) {                // поза цим діапазоном на цьому стані ноту не малюємо
+    const y = y0 - s * half;
+    for (let k = -2; k >= s; k -= 2) h += ledger(k);
+    for (let k = 10; k <= s; k += 2) h += ledger(k);
+    h += `<ellipse class="nt" cx="72" cy="${y}" rx="8" ry="5.5" transform="rotate(-18 72 ${y})"/>`;
+    if (sharp) h += `<text x="48" y="${y + 7}" font-size="22">♯</text>`;
+  }
+  svg.innerHTML = h;
+}
+
+/** Показує частоту f (0 — немає звуку): назва, герци, нотні стани, стрілка в центах. */
+const tn = { msg: $('#tnMsg'), name: $('#tnName'), hz: $('#tnHz'), needle: $('#tnNeedle'), cents: $('#tnCents'), say: $('#tnSay'), bass: $('#tnBass'), treble: $('#tnTreble') };
+function tunerShow(f) {
+  let name = '—', hz = '— Гц', cents = 0, d = null, pc = -1, sharp = false;
+  if (f) {
+    const x = 69 + 12 * Math.log2(f / TN.a4), m = Math.round(x), oct = Math.floor(m / 12) - 1;
+    pc = ((m % 12) + 12) % 12; cents = Math.round((x - m) * 100);
+    name = TN.names[pc] + oct; hz = f.toFixed(1) + ' Гц'; d = oct * 7 + TN.step[pc]; sharp = TN.names[pc].length > 1;
+  }
+  setText(tn.name, name); setText(tn.hz, hz);
+  tn.needle.style.left = (50 + cents) + '%';
+  tn.needle.classList.toggle('ok', !!f && Math.abs(cents) <= 5);
+  setText(tn.cents, f ? (cents > 0 ? '+' : '') + cents + ' ¢' : '');
+  if (name !== tuner.shown) {                       // читалці — лише стабільну ноту (після 0.6 с), а не кожне «мерехтіння»
+    tuner.shown = name; clearTimeout(tuner.sayT);
+    tuner.sayT = setTimeout(() => setText(tn.say, f ? name + ', ' + hz : ''), 600);
+  }
+  const key = d === null ? null : d * 2 + (sharp ? 1 : 0);
+  if (key !== tuner.key) { tuner.key = key; drawStaff(tn.bass, 'bass', d, sharp); drawStaff(tn.treble, 'treble', d, sharp); }
+}
+
+function tunerTick(now) {
+  tuner.raf = requestAnimationFrame(tunerTick);
+  if (now - tuner.last < 60) return;                     // ~16 разів на секунду — вистачає й не гріє телефон
+  tuner.last = now;
+  tuner.an.getFloatTimeDomainData(tuner.buf);
+  const f = detectPitch(tuner.buf, tuner.ac.sampleRate);
+  if (f) { tuner.seen = now; tuner.f = tuner.f && Math.abs(12 * Math.log2(f / tuner.f)) < 1 ? (tuner.f + f) / 2 : f; }
+  const live = now - tuner.seen < 600;
+  tunerShow(live ? tuner.f : 0);                         // після зникнення звуку тримаємо ноту 0.6 с
+  setText(tn.msg, live ? '' : detectPitch.rms < .004 ? 'Тихо. Піднесіть пристрій ближче до джерела звуку.' : 'Звук є, але висоту не визначено. Зіграйте одну чисту ноту.');
+}
+async function tunerStart(skipAsk) {              // skipAsk: повторна спроба після «Спробувати ще» — пояснення не повторюємо
+  if (tuner.busy || tuner.ac) return;
+  tuner.busy = true;
+  let ac = null;
+  try {
+    if (!skipAsk && !(await ensureAccess('microphone', 'мікрофон', 'Тюнеру потрібен мікрофон', 'Тюнер слухає звук інструмента, щоб визначити ноту. Запис не зберігається й нікуди не передається.'))) return;
+    ac = new (window.AudioContext || window.webkitAudioContext)();   // ДО запиту дозволу: поки діє дотик (iOS)
+    ac.resume();
+    let stream;
+    try {   // луна й шумоподавлення вимкнені (вони «гасять» стійкі ноти); автопідсилення увімкнене — інакше сигнал надто слабкий
+      stream = await getMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+    } catch (e0) {
+      if (e0 && (e0.name === 'OverconstrainedError' || e0.name === 'TypeError')) stream = await getMedia({ audio: true });   // пристрій не вміє такі обмеження — просимо будь-який мікрофон
+      else throw e0;
+    }
+    if (ac.state === 'suspended') await ac.resume().catch(() => {});
+    if (tabIdx !== 4) { stream.getTracks().forEach(t => t.stop()); ac.close(); return; }   // встигли піти з вкладки
+    const an = ac.createAnalyser(); an.fftSize = 4096;
+    ac.createMediaStreamSource(stream).connect(an);
+    const mute = ac.createGain(); mute.gain.value = 0; an.connect(mute); mute.connect(ac.destination);   // беззвучне «підключення до виходу»: деякі WebView без нього не опитують аналізатор
+    Object.assign(tuner, { ac, an, stream, buf: new Float32Array(an.fftSize), f: 0, seen: 0 });
+    tuner.raf = requestAnimationFrame(tunerTick);
+    $('#tnBtn').textContent = 'Зупинити';
+    $('#tnMsg').textContent = '';
+  } catch (e) {
+    if (ac) ac.close();
+    $('#tnMsg').textContent = mediaError(e, 'мікрофон');
+    failDialog(e, 'мікрофон', 'microphone', () => tunerStart(true));
+  } finally { tuner.busy = false; }
+}
+function tunerStop() {
+  if (!tuner.ac) return;
+  cancelAnimationFrame(tuner.raf);
+  tuner.stream.getTracks().forEach(t => t.stop());
+  tuner.ac.close(); tuner.ac = tuner.an = tuner.stream = null;
+  $('#tnBtn').textContent = 'Увімкнути мікрофон';
+  setText(tn.msg, '');
+  tunerShow(0);
+}
+$('#tnBtn').onclick = () => (tuner.ac ? tunerStop() : tunerStart());
+tunerShow(0);
+document.addEventListener('visibilitychange', () => { if (document.hidden) tunerStop(); });   // мікрофон не лишається відкритим у фоні
+addEventListener('pagehide', tunerStop);
+
+/* ───── Діагностика пристрою (вкладка «Налаштування»): чому не працюють мікрофон, ліхтарик, вібрація ───── */
+function renderDiag() {
+  const ul = $('#diagList');
+  const secure = !!window.isSecureContext;
+  const native = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+  const md = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const touch = (navigator.maxTouchPoints || 0) > 0, android = /Android/i.test(navigator.userAgent);
+  const rows = [   // [назва, значення, true/false/null → ✓/✗/без позначки]
+    ['Де відкрито', native ? 'застосунок (APK)' : location.protocol + '//' + (location.host || '(файл)'), null],
+    ['Захищене з’єднання (https)', secure ? 'так' : 'ні', secure],
+    ['Вбудоване вікно', EMBEDDED ? 'так (доступи заблоковані)' : 'ні', !EMBEDDED],
+    ['Пристрій', touch ? (android ? 'Android, сенсорний екран' : 'сенсорний екран') : 'комп’ютер (вібрації та ліхтарика немає)', touch],
+    ['Мікрофон і камера (API)', md ? 'є' : 'немає', md],
+    ['Вібрація (API)', navigator.vibrate ? 'є' : 'немає', !!navigator.vibrate],
+  ];
+  const draw = () => {
+    ul.textContent = '';
+    rows.forEach(([a, b, ok]) => {
+      const li = document.createElement('li'), s = document.createElement('span'), v = document.createElement('b');
+      s.textContent = a; v.textContent = (ok === null ? '' : ok ? '✓ ' : '✗ ') + b;
+      li.append(s, v); ul.append(li);
+    });
+  };
+  [['microphone', 'Дозвіл на мікрофон'], ['camera', 'Дозвіл на камеру']].forEach(([name, label]) => {
+    const row = [label, 'перевіряю…', null]; rows.push(row);
+    const fail = () => { row[1] = 'невідомо'; draw(); };
+    try {
+      navigator.permissions.query({ name }).then(p => {
+        row[1] = { granted: 'дано', denied: 'заборонено', prompt: 'буде запит' }[p.state] || p.state;
+        row[2] = p.state === 'granted' ? true : p.state === 'denied' ? false : null; draw();
+      }).catch(fail);
+    } catch (e) { row[1] = 'невідомо'; }
+  });
+  draw();
+  $('#diagHint').textContent =
+    FOREIGN_WEBVIEW ? 'Сторінку відкрито у вбудованому перегляді іншої програми: мікрофон, камера й вібрація сюди зазвичай не передаються. Перевіряйте в APK або в Chrome за https-адресою.'
+    : location.protocol === 'content:' ? 'Файл відкрито з пам’яті телефона (content://): Chrome не дає такій сторінці запитувати мікрофон і камеру. Вібрація працює. Тюнер і ліхтарик перевіряйте в APK або за https-адресою.'
+    : !secure && !native ? 'Мікрофон (тюнер) і камера (ліхтарик) у браузері працюють лише на https або localhost, а тут сторінку відкрито як ' + location.protocol + '. Відкрийте її за https-адресою (безкоштовний хостинг: GitHub Pages, Netlify Drop) або перевірте в APK: там застосунок віддається з https://localhost, і ці функції працюватимуть.'
+    : EMBEDDED ? 'Сторінку відкрито у вбудованому вікні. Відкрийте файл у Chrome окремою вкладкою.'
+    : !touch ? 'Це комп’ютер: вібрації й ліхтарика тут немає, їх перевіряйте на телефоні. Тюнер на комп’ютері працює, якщо сторінка відкрита за https або з localhost.'
+    : 'Якщо «Перевірити вібрацію» не вібрує, хоча браузер її приймає: Налаштування Android → Звук і вібрація → увімкніть вібрацію й зворотний зв’язок на дотик; вимкніть економію заряду та «Не турбувати».';
+}
+$('#diagRefresh').onclick = renderDiag;
+$('#vibTest').onclick = () => {                    // виклик прямо з дотику — браузер це дозволяє
+  let ok = false;
+  if (CP.Haptics) { try { Promise.resolve(CP.Haptics.vibrate({ duration: 500 })).catch(() => {}); ok = true; } catch (e) {} }
+  if (!ok) { try { ok = !!(navigator.vibrate && navigator.vibrate([400, 150, 400])); } catch (e) {} }
+  toast(ok ? 'Команда вібрації прийнята: мають бути два довгі імпульси. Якщо не відчули, вібрацію глушить система (див. підказку) або це комп’ютер.'
+           : 'Браузер відмовив у вібрації.' + EMBED_HINT, 7000);
+};
+
+/* ───── Вкладки ───── */
+const tabButtons = $$('nav button');
+function goTab(i) {
+  tabIdx = i;
+  if (i !== 4) tunerStop();          // мікрофон працює лише на вкладці «Тюнер»
+  tabButtons.forEach((b, j) => {
+    b.classList.toggle('on', j === i);
+    if (j === i) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  $$('.tab').forEach((t, j) => t.classList.toggle('on', j === i));
+  el.main.scrollTop = 0;             // нова вкладка завжди відкривається згори
+  if (i === 3) renderDiag();
+  if (!playing) paint(0, -1);
+}
+tabButtons.forEach((b, i) => { b.onclick = () => goTab(i); });
+$('#rs').onclick = () => { sess = 0; $('#ses').textContent = '0:00'; };
+
+/* ───── Шаблони (пресети) ───── */
+/** Перемальовує список шаблонів і зберігає його. */
+function renderSongs() {
+  $('#songs').innerHTML = songs.length
+    ? songs.map((s, i) =>
+        `<div class="song"><button data-ld="${i}"><b>${esc(s.name)}</b><span>${s.s.bpm} BPM, ${s.s.beats}/${s.s.nv}${s.s.pl && s.s.pl.on ? ', ' + s.s.beats + ':' + s.s.pl.n : ''}</span></button><button class="x" data-rm="${i}" aria-label="Видалити ${esc(s.name)}">✕</button></div>`).join('')
+    : '<p class="mu small">Збережіть поточний ритмічний шаблон, щоб швидко повернутись до нього.</p>';
+  storeSet('takt.songs', songs);
+}
+/** Застосовує шаблон i до поточного стану. */
+function loadSong(i) {
+  if (!songs[i]) return;
+  curSong = i;
+  Object.assign(S, clone(songs[i].s));
+  upd();
+  $('#sname').textContent = songs[i].name;
+}
+const MAX_SONGS = 50;
+$('#saveSong').onclick = () => {
+  if (songs.length >= MAX_SONGS) return toast('Забагато шаблонів (максимум ' + MAX_SONGS + '). Видаліть непотрібні.', 4000);
+  const name = $('#songName').value.trim() || 'Без назви';
+  songs.push({ name, s: cleanSong(S) });            // cleanSong бере з S лише потрібні поля
+  $('#songName').value = '';
+  renderSongs(); toast('Збережено: ' + name);
+};
+$('#songName').onkeydown = e => { if (e.key === 'Enter') $('#saveSong').click(); };
+/* Видалення у два тапи: перший перетворює ✕ на «Видалити?» на 3 с, другий — видаляє. */
+let rmTimer, rmBtn = null;
+const rmReset = () => {
+  clearTimeout(rmTimer);
+  if (rmBtn) { rmBtn.classList.remove('sure'); rmBtn.textContent = '✕'; rmBtn.setAttribute('aria-label', rmBtn.dataset.lbl || 'Видалити'); }
+  rmBtn = null;
+};
+$('#songs').onclick = e => {
+  const ld = e.target.closest('[data-ld]'), rm = e.target.closest('[data-rm]');
+  if (ld) { rmReset(); loadSong(+ld.dataset.ld); toast('Завантажено: ' + songs[curSong].name); }
+  if (rm) {
+    if (rmBtn !== rm) {
+      rmReset(); rmBtn = rm; rm.dataset.lbl = rm.getAttribute('aria-label');
+      rm.classList.add('sure'); rm.textContent = 'Видалити?'; rm.setAttribute('aria-label', 'Підтвердити видалення');
+      rmTimer = setTimeout(rmReset, 3000);
+      return;
+    }
+    const i = +rm.dataset.rm;
+    rmReset(); songs.splice(i, 1); curSong = -1; renderSongs();
+    const next = $$('#songs [data-ld]')[Math.min(i, songs.length - 1)];
+    (next || $('#songName')).focus();               // фокус не губимо після видалення
+  }
+};
+
+/* ───── «Сцена» ───── */
+function showStage(on) {
+  el.stage.classList.toggle('on', on);
+  lockBackground();
+  $('#sname').textContent = songs[curSong] ? songs[curSong].name : '';
+  (on ? $('#stage .go') : $('#stg')).focus();
+}
+$('#stg').onclick = () => showStage(true);
+$('#stClose').onclick  = () => showStage(false);
+/** Перемикання шаблонів на сцені (по колу). */
+const stepSong = d => {
+  if (!songs.length) return toast('Спершу збережіть шаблон');
+  loadSong((curSong + d + songs.length) % songs.length);
+};
+$('#stPrev').onclick  = () => stepSong(-1);
+$('#stNext').onclick = () => stepSong(1);
+
+/* ───── Escape закриває верхній діалог ───── */
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (permResolve) permResolve(false);
+  else if (el.sheet.classList.contains('on')) closeTempoSheet();
+  else if (el.stage.classList.contains('on')) showStage(false);
+});
+
+/* ───── Скидання налаштувань (шаблони й практика лишаються) ───── */
+$('#rst').onclick = () => {
+  S = clone(D);
+  rampBars = 0; torchClose();
+  upd(); syncWake();
+  toast('Налаштування скинуто');
+};
+
+/* ───── Поділ долі: готові поділи, ноти ───── */
+$('#subc').onclick = e => {
+  const b = e.target.closest('[data-s]');
+  if (!b) return;
+  const p = PS[b.dataset.s];
+  S.sn = p[0]; S.sm = [...p[1]];
+  upd();
+};
+$('#pads').onclick = e => {                          // вмикає/вимикає ноту поділу (першу — не можна)
+  const b = e.target.closest('[data-p]');
+  if (!b) return;
+  const i = +b.dataset.p;
+  if (i) { S.sm[i] = S.sm[i] ? 0 : 1; upd(); }
+};
+/* ───── Кольорова гама ───── */
+$('#palc').onclick = e => {
+  const b = e.target.closest('[data-c]');
+  if (b) { S.pal = b.dataset.c; upd(); }
+};
+/* ───── Поліритм: готові співвідношення a:b ───── */
+$('#plc').onclick = e => {
+  const b = e.target.closest('[data-r]');
+  if (!b) return;
+  const [a, c] = b.dataset.r.split(':');
+  S.beats = +a; S.pl.n = +c; S.pl.on = true;
+  upd();
+};
+
+/* ───── Системні події ───── */
+addEventListener('resize', () => { if (!playing) paint(0, -1); });
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change', () => {
+  applyPalette(); syncChrome(); if (!playing) paint(0, -1);     // системна тема змінилась (для режиму «Як у системі»)
+});
+
+/* ───── Кнопка «Назад» в Android (Capacitor) ─────
+   Спершу закриваємо верхній шар; з не-головної вкладки йдемо на головну;
+   на головній — виходимо (а під час гри лише згортаємо, щоб звук не обірвався). */
+if (CP.App) try {
+  CP.App.addListener('backButton', () => {
+    if (permResolve) return permResolve(false);
+    if (el.sheet.classList.contains('on')) return closeTempoSheet();
+    if (el.stage.classList.contains('on')) return showStage(false);
+    if (tabIdx) return goTab(0);
+    if (playing && CP.App.minimizeApp) CP.App.minimizeApp(); else CP.App.exitApp();
+  });
+} catch (e) {}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   12. ІНІЦІАЛІЗАЦІЯ
+   ════════════════════════════════════════════════════════════════════ */
+$('#tod').textContent = fmtTime(today);
+renderSongs();
+upd();
+</script>
+</body>
+</html>
