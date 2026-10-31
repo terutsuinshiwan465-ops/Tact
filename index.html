@@ -1,0 +1,2278 @@
+<!doctype html>
+<!--
+  TAKT — metronome. One file: HTML + CSS + JS, no dependencies.
+  Clef outlines: Bravura (SMuFL) by Steinberg, SIL Open Font License 1.1.
+
+  FILE MAP
+    1. <style>  themes, layout, hero (metronome body), dial, forms, overlays, tuner/history
+    2. <body>   5 tabs (Metronome, Practice, Templates, Settings, Tuner), nav, Stage, tempo sheet, permission dialog
+    3. <script> 0 utils · 1 constants · 2 storage/sanitize · 3 state · 4 DOM cache · 5 i18n + UI (upd)
+                6 audio · 7 scheduler · 8 drawing · 9 system (wake lock, vibration, mic access)
+                10 start/stop · 11 event handlers (+ tuner) · 12 init
+
+  HOW SOUND WORKS
+    sched() runs every ~25 ms (Worker timer) and creates sounds only ~0.1 s ahead on the AudioContext clock.
+    The position is a phase inside the beat (frac), so every setting is heard within ~0.1 s.
+    Visual events go to visQueue; draw() pops them at: audio clock - output latency (automatic).
+    Vibration fires HAPTIC_LEAD earlier than the picture (motor spin-up).
+
+  STORAGE (localStorage)
+    takt.state · takt.songs · takt.practice.YYYY-MM-DD
+
+  HOW TO EXTEND
+    New sound        → SN + OP.sound + I18N s_<key>
+    New setting      → D, sanitize(), element with data-k="..." (upd() and the input handler pick it up)
+    New language     → I18N.<code>, CNT.<code> (spoken counting), OP.lang
+    New colour scheme→ PAL + I18N pal_<key>
+
+  ANDROID APK (Capacitor / WebView)
+    Plugins:  npm i @capacitor/app @capacitor/haptics @capacitor/status-bar
+              @capacitor-community/text-to-speech @capacitor-community/keep-awake   then: npx cap sync android
+    The code uses them when present (CP.*) and falls back to browser APIs otherwise:
+      Haptics → vibration · TextToSpeech → spoken counting (WebView has no speechSynthesis)
+      KeepAwake → screen stays on · StatusBar / App → bar colour, Back button
+    AndroidManifest.xml, inside <manifest>:
+      <uses-permission android:name="android.permission.RECORD_AUDIO" />
+      <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+      <uses-permission android:name="android.permission.VIBRATE" />
+      <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Takt — metronome</title>
+<meta name="theme-color" content="#121316">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script>
+/* Startup diagnostics: a WebView has no console, so any script error is shown ON the screen (tap to close). */
+(function () {
+  var m = /Chrome\/(\d+)/.exec(navigator.userAgent || ''), v = m ? +m[1] : 0, shown = false;
+  function show(msg) {
+    if (shown) return; shown = true;
+    var d = document.createElement('div');
+    d.setAttribute('role', 'alert');
+    d.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;z-index:99999;background:#b3261e;color:#fff;font:12px/1.4 system-ui,sans-serif;padding:10px 12px;border-radius:12px;white-space:pre-wrap;word-break:break-word;max-height:50vh;overflow:auto';
+    d.textContent = msg + '\n\nWebView: Chrome/' + v + ' · ' + location.protocol + '//' + location.host + ' · tap to close';
+    d.onclick = function () { d.remove(); };
+    (document.body || document.documentElement).appendChild(d);
+  }
+  addEventListener('error', function (e) { show('Error: ' + (e.message || 'script failed to load') + (e.lineno ? ' (line ' + e.lineno + ')' : '')); });
+  if (v && v < 90) addEventListener('DOMContentLoaded', function () { show('The WebView is outdated (Chrome ' + v + '). Update "Android System WebView" in Google Play.'); });
+  setTimeout(function () {                                  // the app sets __taktReady at the end of its start-up
+    if (!window.__taktReady) show('The app script did not start (it failed silently or was blocked).\nCapacitor: ' + (window.Capacitor ? 'yes' : 'no') + ' · ' + (navigator.userAgent || '').slice(0, 120));
+  }, 2500);
+})();
+</script>
+<style>
+/* ═════════════ 1. THEMES ═════════════ */
+:root{
+  --bg:#121316;--bg2:#1d1e24;--sf:#1c1d22;--sf2:#27282f;--tx:#f1f2f5;--mu:#9a9ea9;
+  --ac:#ff8a1f;--hi:#ffc247;--lo:#e0b98a;--ln:#31333b;--on:#1a0e00;
+  --k1:#3a3b43;--k2:#17181b;--ok:#4ade80;--tr:#34363e;--hmu:#9da0ab;--hln:#3a3c45;--h1:#07080b;--h2:#1a1b21;--hbd:#33353d;--hin:inset 0 2px 14px rgba(0,0,0,.8);--hsh:rgba(0,0,0,.35);--hbpm:#fff3e4;--hb1:#17181c;--hb2:#292a31;--hb3:#34353d;--hslot:#050507;--htick:rgba(255,255,255,.2);--ha1:#5a5d66;--ha2:#d3d5de;--hp1:#8d909b;--hp2:#2a2b31;--hp3:#1b1c20;--hbtn:rgba(255,255,255,.06);--hbtnb:#4a4c56;--csh:0 1px 0 rgba(255,255,255,.04) inset,0 10px 28px -14px rgba(0,0,0,.75);
+  color-scheme:dark;
+  padding-top:env(safe-area-inset-top,0px);
+  padding-bottom:env(safe-area-inset-bottom,0px);
+}
+:root[data-theme="light"]{
+  --bg:#e6e3dd;--bg2:#f3f1ed;--sf:#fbfaf8;--sf2:#f1eee9;--tx:#1c1a17;--mu:#67625a;--ac:#f26a00;--hi:#e69500;--lo:#9a6b2f;--ln:#d8d3ca;--k1:#fffefc;--k2:#e3ded5;--tr:#d6d1c8;--ok:#1f7a45;--hmu:#6f6a62;--hln:#d6d1c8;--h1:#fdfcfa;--h2:#ece8e1;--hbd:#d3cdc3;--hin:inset 0 1px 0 #fff,inset 0 -12px 26px -18px rgba(90,65,30,.28);--hsh:rgba(70,50,25,.22);--hbpm:#1c1a17;--hb1:#cfc9be;--hb2:#e6e1d8;--hb3:#faf8f4;--hslot:#a9a296;--htick:rgba(40,30,15,.22);--ha1:#a39c90;--ha2:#4a453d;--hp1:#c4bdb0;--hp2:#857d70;--hp3:#e2ddd3;--hbtn:rgba(40,30,15,.05);--hbtnb:#c9c3b8;--csh:0 1px 2px rgba(60,45,25,.06),0 16px 34px -20px rgba(60,45,25,.34);
+  color-scheme:light;
+}
+@media (prefers-color-scheme:light){
+  :root:not([data-theme]){
+    --bg:#e6e3dd;--bg2:#f3f1ed;--sf:#fbfaf8;--sf2:#f1eee9;--tx:#1c1a17;--mu:#67625a;--ac:#f26a00;--hi:#e69500;--lo:#9a6b2f;--ln:#d8d3ca;--k1:#fffefc;--k2:#e3ded5;--tr:#d6d1c8;--ok:#1f7a45;--hmu:#6f6a62;--hln:#d6d1c8;--h1:#fdfcfa;--h2:#ece8e1;--hbd:#d3cdc3;--hin:inset 0 1px 0 #fff,inset 0 -12px 26px -18px rgba(90,65,30,.28);--hsh:rgba(70,50,25,.22);--hbpm:#1c1a17;--hb1:#cfc9be;--hb2:#e6e1d8;--hb3:#faf8f4;--hslot:#a9a296;--htick:rgba(40,30,15,.22);--ha1:#a39c90;--ha2:#4a453d;--hp1:#c4bdb0;--hp2:#857d70;--hp3:#e2ddd3;--hbtn:rgba(40,30,15,.05);--hbtnb:#c9c3b8;--csh:0 1px 2px rgba(60,45,25,.06),0 16px 34px -20px rgba(60,45,25,.34);
+    color-scheme:light;
+  }
+}
+
+/* ═════════════ 2. LAYOUT ═════════════ */
+html{background:var(--bg)}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{
+  font:16px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  background:radial-gradient(120% 55% at 50% 0%,var(--bg2),var(--bg) 70%);
+  color:var(--tx);
+  display:flex;flex-direction:column;overflow:hidden;
+  max-width:var(--maxw,480px);margin:0 auto;
+  -webkit-tap-highlight-color:transparent;
+  touch-action:manipulation;
+  -webkit-user-select:none;user-select:none;
+  -webkit-touch-callout:none;
+}
+input,select{-webkit-user-select:text;user-select:text}
+button,select,input{font:inherit;color:inherit}
+main{flex:1;overflow-y:auto;overscroll-behavior:contain}
+.tab{display:none;padding:16px}.tab.on{display:block}
+:focus{outline:3px solid var(--hi);outline-offset:2px}
+:focus:not(:focus-visible){outline:none}
+.mu{color:var(--mu)}
+.small{font-size:13px;margin-top:8px;text-align:center}
+
+nav{display:flex;border-top:1px solid var(--ln);background:linear-gradient(180deg,var(--sf2),var(--sf))}
+nav button{flex:1;padding:9px 0 8px;background:none;border:0;color:var(--mu);font-size:clamp(9px,2.85vw,10.5px);min-width:0;white-space:nowrap;overflow:hidden;display:flex;flex-direction:column;align-items:center;gap:3px;cursor:pointer}
+nav button span{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+nav svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+nav button.on{color:var(--act,var(--ac));font-weight:700;box-shadow:inset 0 2px var(--ac)}
+
+/* ═════════════ 3. HERO ═════════════
+   Classes on .hero (set by upd()): none = pendulum; .v-ring = ring; .v-bar = bar; .nopend = no pendulum. */
+.hero{
+  --mu:var(--hmu);--ln:var(--hln);--ac:#ff8a1f;--hi:#ffc247;--lo:#e0b98a;
+  position:relative;height:300px;overflow:hidden;border-radius:28px;
+  background:linear-gradient(180deg,var(--h1),var(--h2));border:1px solid var(--hbd);
+  box-shadow:var(--hin),0 0 0 1px color-mix(in srgb,var(--ac) calc(var(--g,0)*140%),transparent),0 14px 32px -12px var(--hsh);
+}
+.hero:not(.nopend)::after{
+  content:"";position:absolute;left:50%;bottom:-20px;width:46px;height:46px;margin-left:-23px;border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,var(--hp1),var(--hp2) 70%);box-shadow:0 0 0 3px var(--hp3);
+}
+.hero.nopend:not(.v-ring):not(.v-bar){height:92px}
+.hero.nopend .arm,.hero.nopend .mbody{display:none}
+
+.mbody{
+  position:absolute;left:50%;bottom:-2px;width:176px;height:200px;margin-left:-88px;
+  clip-path:polygon(27% 0,73% 0,100% 100%,0 100%);
+  background:linear-gradient(90deg,var(--hb1),var(--hb2) 35%,var(--hb3) 50%,var(--hb2) 65%,var(--hb1));
+}
+.mbody::before{content:"";position:absolute;left:50%;top:16px;bottom:34px;width:10px;margin-left:-5px;border-radius:5px;background:var(--hslot);box-shadow:inset 0 1px 3px #000}
+.mbody::after{
+  content:"";position:absolute;left:50%;top:16px;bottom:34px;width:46px;margin-left:-23px;
+  background:repeating-linear-gradient(180deg,var(--htick) 0 1px,transparent 1px 12px);
+  -webkit-mask:linear-gradient(90deg,#000 0 36%,transparent 36% 64%,#000 64%);
+  mask:linear-gradient(90deg,#000 0 36%,transparent 36% 64%,#000 64%);
+}
+.arm{
+  position:absolute;left:50%;bottom:0;width:6px;height:238px;margin-left:-3px;
+  background:linear-gradient(90deg,var(--ha1),var(--ha2) 45%,var(--ha1));
+  transform-origin:50% 100%;border-radius:4px;z-index:0;
+  --wt:12px;--wb:76px;
+}
+.arm i{
+  position:absolute;top:calc(var(--wt) + var(--w,0)*(100% - var(--wt) - var(--wb)));left:50%;width:42px;height:28px;margin-left:-21px;border-radius:7px 7px 9px 9px;touch-action:none;cursor:grab;
+  background:var(--ac);
+  background:linear-gradient(180deg,color-mix(in srgb,var(--ac) 60%,#fff),var(--ac) 55%,color-mix(in srgb,var(--ac) 75%,#000));
+  box-shadow:0 4px 10px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.55),inset 0 -2px 0 rgba(0,0,0,.2);
+  transition:top .15s;
+}
+.arm i::before{content:"";position:absolute;top:-14px;right:-20px;bottom:-14px;left:-20px}
+.arm i.drag{transition:none;cursor:grabbing;filter:brightness(1.15)}
+.arm i::after{
+  content:"";position:absolute;left:50%;top:50%;width:8px;height:8px;margin:-4px;border-radius:50%;
+  background:var(--hi);
+  background:radial-gradient(circle at 35% 30%,color-mix(in srgb,var(--ac) 40%,#fff),color-mix(in srgb,var(--ac) 65%,#000));
+}
+#cv{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
+.top{position:absolute;top:0;left:0;right:0;height:66px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 14px;z-index:2}
+.bw{display:flex;align-items:baseline;gap:8px}
+#bpm{display:block;font-family:ui-rounded,"SF Pro Rounded",system-ui,sans-serif;font-variant-numeric:tabular-nums;font-size:min(54px,13vw);font-weight:700;letter-spacing:-.04em;line-height:1;color:var(--hbpm);text-shadow:0 0 22px color-mix(in srgb,var(--ac) 40%,transparent)}
+.unit{font-size:12px;letter-spacing:.18em;color:var(--ac);font-weight:700}
+.tempo{min-height:40px;max-width:48%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 14px;border-radius:20px;border:1px solid var(--hbtnb);background:var(--hbtn);color:var(--hi);font-size:16px;font-weight:600;cursor:pointer}
+.tempo::after{content:"▾";margin-left:8px;font-size:12px}
+#phase{position:absolute;top:70px;left:50%;transform:translateX(-50%);font-size:14px;color:var(--lo);font-weight:700;z-index:2}
+#fl{position:fixed;top:0;right:0;bottom:0;left:0;pointer-events:none;opacity:0;z-index:12}
+
+.dots{display:flex;gap:6px;margin:8px 0 0}
+.dots button{flex:1;height:40px;padding:0;border:0;background:none;cursor:pointer;position:relative}
+.dots button::before{content:"";position:absolute;left:0;right:0;top:50%;height:var(--h,14px);transform:translateY(-50%);border-radius:5px;background:var(--ac);transition:background .08s,box-shadow .08s}
+.dots [data-a=f]{--h:22px}.dots [data-a=mf]{--h:14px}
+.dots [data-a=p]{--h:8px}.dots [data-a=p]::before{opacity:.5}
+.dots [data-a=mute]{--h:6px}.dots [data-a=mute]::before{background:none;border:2px dashed var(--mu)}
+.dots button.on::before{background:var(--hi);box-shadow:0 0 14px var(--hi)}
+.dots button.on[data-a=mute]::before{background:none;border-color:var(--hi)}
+
+/* ═════════════ 4. DIAL ═════════════ */
+.dial{position:relative;width:min(100%,380px);aspect-ratio:1;margin:14px auto 6px;touch-action:none;cursor:pointer;border-radius:50%;clip-path:circle(50%)}
+.dial:active{cursor:grabbing}
+.ring:focus{outline-offset:-6px}
+.dial svg{width:100%;height:100%;display:block;overflow:visible;pointer-events:none}
+.ring{position:absolute;left:0;top:0;width:100%;height:100%;border-radius:50%}
+.dial text{fill:var(--mu);font-size:28px;font-weight:600;text-anchor:middle;font-family:system-ui,sans-serif}
+#kg{opacity:0}
+#hl,#hr{fill:var(--ac);opacity:0;transition:opacity .08s}
+.dial.l #hl,.dial.r #hr{opacity:.2}
+.rd{
+  position:absolute;left:50%;top:50%;width:32%;aspect-ratio:1;transform:translate(-50%,-50%);
+  border-radius:50%;border:0;cursor:pointer;font-size:0;color:transparent;
+  background:var(--ac);
+  box-shadow:0 6px 16px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.5);
+  background:radial-gradient(circle at 35% 28%,color-mix(in srgb,var(--ac) 65%,#fff),var(--ac) 55%,color-mix(in srgb,var(--ac) 80%,#000));
+  box-shadow:0 6px 16px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.5),0 0 26px color-mix(in srgb,var(--ac) 40%,transparent);
+}
+.rd::before{content:"";position:absolute;top:0;right:0;bottom:0;left:0;margin:auto;width:32%;height:38%;background:var(--on);clip-path:polygon(0 0,100% 50%,0 100%);transform:translateX(10%)}
+.rd.on::before{clip-path:none;border-radius:3px;width:30%;height:30%;transform:none}
+.rd:active{transform:translate(-50%,-50%) scale(.96)}
+@supports not (aspect-ratio:1){
+  .dial::before{content:"";display:block;padding-top:100%}
+  .rd{height:0;padding:0 0 32% 0}
+}
+
+/* ═════════════ 5. BUTTONS, FIELDS, CARDS ═════════════ */
+.btn{min-height:48px;padding:0 18px;border-radius:14px;border:1px solid var(--ln);background:var(--sf2);cursor:pointer}
+.btn:active{transform:translateY(1px)}
+.btn.sm{min-height:36px;padding:0 14px;font-size:14px}
+.btn.go{flex:1;background:var(--ac);background:linear-gradient(180deg,color-mix(in srgb,var(--ac) 88%,#fff),var(--ac));border-color:var(--ac);color:var(--on);font-weight:700;font-size:18px}
+.row{display:flex;gap:10px;align-items:flex-end;margin-top:14px}
+.row>.btn:not(.go){flex:1}
+.row label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mu);flex:1}
+.row select,.row input[type=number],#songName{min-height:44px;padding:0 10px;border-radius:12px;border:1px solid var(--ln);background:var(--sf2);color:var(--tx);font-size:16px;width:100%}
+#songName{flex:1}
+.tools{margin:10px 0 12px}
+.tools .btn{background:none;color:var(--tx)}
+.card{background:var(--sf);border:1px solid var(--ln);border-radius:18px;padding:16px;margin-bottom:12px}
+.card h2{font-size:18px;margin-bottom:4px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mu);min-width:0}
+.grid .wide{grid-column:1/-1}
+.grid select{min-height:44px;padding:0 10px;border-radius:12px;border:1px solid var(--ln);background:var(--sf2);color:var(--tx);font-size:16px;width:100%}
+details.card summary{cursor:pointer;font-weight:600;font-size:17px;list-style:none;display:flex;justify-content:space-between;align-items:center;min-height:28px}
+details.card summary::-webkit-details-marker{display:none}
+details.card summary::after{content:"▾";color:var(--mu);transition:transform .15s}
+details.card[open] summary::after{transform:rotate(180deg)}
+details.card[open] summary{margin-bottom:6px}
+.chk{display:flex;align-items:center;gap:12px;min-height:44px}
+.chk input{width:22px;height:22px;accent-color:var(--ac)}
+.big{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums;font-family:ui-rounded,"SF Pro Rounded",system-ui,sans-serif}
+
+input[type=range]{-webkit-appearance:none;appearance:none;background:none;flex:1;min-width:0;height:44px;cursor:pointer;--p:50%}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--ac) var(--p),var(--tr) var(--p))}
+input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:var(--tr)}
+input[type=range]::-moz-range-progress{height:6px;border-radius:3px;background:var(--ac)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;margin-top:-10px;border-radius:50%;border:3px solid var(--ac);background:radial-gradient(circle at 35% 30%,#fff,#b9bcc7);box-shadow:0 2px 6px rgba(0,0,0,.45)}
+input[type=range]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;border:3px solid var(--ac);background:#d8dae2}
+
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.chips button{min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--ln);background:var(--sf2);cursor:pointer}
+.chips button.on{background:var(--ac);border-color:var(--ac);color:var(--on);font-weight:700}
+.pads{display:flex;gap:6px;margin-top:10px}
+.pads button{flex:1;min-height:44px;border-radius:10px;border:2px solid var(--lo);background:none;cursor:pointer}
+.pads button.on{background:var(--lo)}
+.pads button:disabled{opacity:.6}
+
+.song{display:flex;gap:8px;margin-top:10px}
+.song button:first-child{flex:1;min-width:0;overflow-wrap:anywhere;text-align:left;padding:12px 14px;border-radius:14px;border:1px solid var(--ln);background:var(--sf2);display:flex;flex-direction:column;cursor:pointer}
+.song span{color:var(--mu);font-size:13px}
+.song .x{width:48px;border-radius:14px;border:1px solid var(--ln);background:var(--sf2);cursor:pointer}
+.song .x.sure{width:auto;padding:0 12px;color:#fff;background:#c0392b;border-color:#c0392b}
+
+/* ═════════════ 6. OVERLAYS ═════════════
+   z-index: #stage 10 · #fl 12 · #tsheet 15 · #permDlg 18 · #toast 20 */
+#stage{
+  position:fixed;top:0;right:0;bottom:0;left:0;max-width:var(--maxw,480px);margin:0 auto;z-index:10;
+  background:radial-gradient(120% 60% at 50% 0%,var(--bg2),var(--bg) 70%);
+  display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;overflow-y:auto;
+  padding:env(safe-area-inset-top,0px) 16px env(safe-area-inset-bottom,0px);
+}
+#stage.on{display:flex}
+#sbpm{font-family:ui-rounded,"SF Pro Rounded",system-ui,sans-serif;font-size:min(38vw,42vh);font-weight:700;line-height:1;letter-spacing:-.04em;color:var(--tx);text-shadow:0 0 30px color-mix(in srgb,var(--ac) 40%,transparent)}
+#sname{font-size:24px;color:var(--mu);max-width:100%;text-align:center;overflow-wrap:anywhere}
+#toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--tx);color:var(--bg);padding:10px 16px;border-radius:12px;opacity:0;pointer-events:none;transition:opacity .2s;z-index:20;max-width:90%}
+#toast.on{opacity:1}
+#tsheet{position:fixed;top:0;right:0;bottom:0;left:0;max-width:var(--maxw,480px);margin:0 auto;z-index:15;background:rgba(0,0,0,.55);display:none;align-items:flex-end}
+#tsheet.on{display:flex}
+.sheet{width:100%;max-height:78%;overflow-y:auto;background:linear-gradient(180deg,var(--sf2),var(--sf));border:1px solid var(--ln);border-radius:22px 22px 0 0;padding:10px 12px calc(14px + env(safe-area-inset-bottom,0px))}
+.grab{width:40px;height:4px;border-radius:2px;background:var(--ln);margin:0 auto 10px}
+.sheet h2{font-size:18px;margin:0 4px 8px}
+.tr{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;min-height:58px;padding:8px 14px;margin-bottom:4px;border-radius:14px;border:1px solid transparent;background:none;text-align:left;cursor:pointer}
+.tn{display:flex;flex-direction:column}.tn b{font-size:17px}.tn span{font-size:13px;color:var(--mu)}
+.tr em{font-style:normal;color:var(--mu);font-variant-numeric:tabular-nums;white-space:nowrap}
+.tr.on{background:var(--sf2);background:color-mix(in srgb,var(--ac) 15%,transparent);border-color:var(--ac)}
+.tr.on b,.tr.on em{color:var(--act,var(--ac))}
+#permDlg{position:fixed;top:0;right:0;bottom:0;left:0;max-width:var(--maxw,480px);margin:0 auto;z-index:18;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;padding:20px}
+#permDlg.on{display:flex}
+.pbox{width:100%;background:linear-gradient(180deg,var(--sf2),var(--sf));border:1px solid var(--ln);border-radius:20px;padding:18px}
+.pbox h2{margin:0 0 8px;font-size:18px}
+.pbox p{margin:0 0 14px;color:var(--mu);font-size:14px;line-height:1.45}
+.pbox .row{margin-top:0}
+
+/* ═════════════ 7. TUNER ═════════════ */
+.tn-row{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:4px}
+.tn-row svg{width:100%;height:auto;stroke:var(--mu);stroke-width:1.2}
+.tn-row svg text{stroke:none;fill:var(--tx)}
+.tn-row svg .nt{fill:var(--ac);stroke:none}
+.tn-mid{text-align:center;min-width:92px}
+.tn-mid b{display:block;font-size:44px;line-height:1}
+.tn-mid small{color:var(--mu)}
+.tn-meter{position:relative;height:6px;margin:16px 8px 8px;border-radius:3px;background:var(--ln)}
+.tn-meter::before{content:"";position:absolute;left:50%;top:-6px;width:2px;height:18px;margin-left:-1px;background:var(--mu)}
+.tn-meter i{position:absolute;top:-7px;left:50%;width:6px;height:20px;margin-left:-3px;border-radius:3px;background:var(--ac);transition:left .08s}
+.tn-meter i.ok{background:var(--ok)}
+.tn-cents{text-align:center;min-height:20px}
+.hh{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.hh h2{margin:0}
+.hist{display:flex;align-items:stretch;border:1px solid var(--ln);border-radius:12px;background:var(--sf2);overflow:hidden}
+.hist svg{display:block;height:176px;flex:none;stroke:var(--mu);stroke-width:1.2}
+.hist svg text{stroke:none;fill:var(--tx)}
+.hist .nt{fill:var(--tx);stroke:none}
+.hist .st{stroke:var(--tx);stroke-width:1.6}
+#hClef{width:44px}
+#hScroll{flex:1;min-width:0;overflow-x:auto}
+
+/* ═════════════ 8. MISC & ADAPTATION ═════════════ */
+.swatches{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.sw{width:44px;height:44px;padding:0;border-radius:50%;border:3px solid var(--ln);background:var(--c);cursor:pointer}
+.sw.on{border-color:var(--tx);box-shadow:0 0 0 2px var(--bg)}
+.vh{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+.fx{flex:1}.m0b{margin:0 0 8px}.mt0{margin-top:0}.mt12{margin-top:12px}
+.btn.full{width:100%;margin-top:8px}
+/* keep these last: same specificity as .arm/.hero above */
+@media (prefers-reduced-motion:reduce){.arm i{transition:none}}
+@media (orientation:landscape) and (max-height:520px){
+  .hero{height:230px}.arm{height:140px}.dial{width:min(55vh,240px)}
+}
+
+/* ═════════════ 9. POLISH ═════════════ (layout, depth, rhythm; colours come from the variables above) */
+.tab{padding:20px 18px 36px}
+.card{background:var(--sf);border:1px solid var(--ln);border-radius:26px;padding:20px;margin-bottom:16px;box-shadow:var(--csh)}
+.card h2{font-size:17px;font-weight:650;letter-spacing:-.01em;margin-bottom:6px}
+.card p.mu{font-size:14px;line-height:1.5;margin-bottom:12px}
+details.card{padding:6px 20px}
+details.card summary{font-size:16px;font-weight:600;letter-spacing:-.01em;min-height:52px}
+details.card[open]{padding-bottom:20px}
+.grid{gap:16px 14px}
+.grid label,.row label{font-size:12.5px;font-weight:500;color:var(--mu);gap:7px}
+.grid select,.row select,.row input[type=number],#songName{min-height:48px;padding:0 14px;border-radius:15px;border:1px solid var(--ln);background-color:var(--sf2);color:var(--tx);font-size:16px}
+.grid select,.row select{-webkit-appearance:none;appearance:none;padding-right:38px;background-repeat:no-repeat;background-position:right 15px center;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23999' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")}
+.btn{background:var(--sf);border-radius:17px;box-shadow:var(--csh);font-weight:600;transition:transform .1s}
+.btn.go{background:linear-gradient(180deg,color-mix(in srgb,var(--ac) 88%,#fff),var(--ac));box-shadow:0 10px 22px -10px color-mix(in srgb,var(--ac) 75%,transparent)}
+.btn.sm{border-radius:14px}
+.tools{margin:16px 0 18px;gap:12px}
+.tools .btn{background:var(--sf)}
+.chips button{background:var(--sf2);border-radius:999px;font-weight:500}
+.chips button.on,.pads button.on{box-shadow:0 6px 14px -6px color-mix(in srgb,var(--ac) 70%,transparent)}
+.dots{margin:14px 4px 0}
+.dial{margin:20px auto 10px}
+.hero{border-radius:30px;box-shadow:var(--hin),0 0 0 1px color-mix(in srgb,var(--ac) calc(var(--g,0)*140%),transparent),0 18px 36px -18px var(--hsh)}
+.big{font-size:30px;letter-spacing:-.02em}
+.song button:first-child,.song .x{background:var(--sf);border-radius:18px;box-shadow:var(--csh)}
+.chk{min-height:48px}
+.swatches{gap:12px}
+.sheet,.pbox{background:var(--sf);box-shadow:0 -12px 44px -12px var(--hsh)}
+.tn-row{gap:6px;padding:4px 0 2px}
+.tn-row svg line{stroke-opacity:.7}
+.tn-mid b{font-size:56px;letter-spacing:-.03em}
+.tn-meter{height:10px;margin:20px 10px 10px;border-radius:5px;background:linear-gradient(90deg,var(--tr) 0 46%,color-mix(in srgb,var(--ok) 38%,var(--tr)) 46% 54%,var(--tr) 54%)}
+.tn-meter i{top:-6px;height:22px;width:8px;margin-left:-4px;border-radius:4px;box-shadow:0 3px 8px -2px rgba(0,0,0,.4)}
+#tnBtn{background:color-mix(in srgb,var(--ac) 12%,var(--sf));border-color:color-mix(in srgb,var(--ac) 45%,var(--ln));color:var(--act,var(--ac))}
+.hist{border-radius:18px}
+nav{margin:0 12px calc(10px + env(safe-area-inset-bottom,0px));padding:5px;gap:3px;border:1px solid var(--ln);border-radius:28px;background:color-mix(in srgb,var(--sf) 92%,transparent);box-shadow:var(--csh);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
+nav button{border-radius:22px;padding:9px 0 8px;font-weight:500;font-size:clamp(9.5px,2.8vw,11px);transition:background .15s}
+nav svg{width:23px;height:23px;stroke-width:1.7}
+nav button.on{box-shadow:none;background:color-mix(in srgb,var(--ac) 14%,transparent)}
+/* ═════════════ 10. REAL METRONOME ═════════════ (wooden pyramid, brass slot, steel rod; numerals follow the weight position) */
+.mbody{
+  background:
+    linear-gradient(90deg,rgba(0,0,0,.55),rgba(0,0,0,0) 15%,rgba(255,226,180,.12) 33%,rgba(0,0,0,0) 52%,rgba(0,0,0,.2) 80%,rgba(0,0,0,.58)),
+    repeating-linear-gradient(90deg,rgba(0,0,0,.07) 0 1px,transparent 1px 6px,rgba(255,220,170,.05) 6px 7px,transparent 7px 12px),
+    linear-gradient(180deg,#86532c,#62381b 55%,#3f2312);
+  box-shadow:inset 0 3px 0 rgba(255,228,185,.28),inset 0 -20px 26px -12px rgba(0,0,0,.6);
+}
+.mbody::before{width:12px;margin-left:-6px;background:#0b0603;box-shadow:inset 0 2px 4px #000,0 0 0 2px #c79a4e,0 0 0 3px rgba(0,0,0,.55)}
+.mbody::after{
+  background:repeating-linear-gradient(180deg,rgba(255,236,200,.7) 0 1.5px,transparent 1.5px 10.714px) 0 1.4px;
+}
+.sc{position:absolute;left:0;top:0;width:100%;height:100%}
+.sc text{fill:rgba(255,236,200,.85);font:600 10px/1 system-ui,sans-serif;text-anchor:end}
+.hero:not(.nopend)::before{content:"";position:absolute;left:50%;bottom:0;width:236px;height:16px;margin-left:-118px;border-radius:8px 8px 0 0;background:linear-gradient(180deg,#8f5a31,#4b2a14);box-shadow:inset 0 2px 0 rgba(255,230,190,.3),0 -6px 14px -6px rgba(0,0,0,.45)}
+.hero:not(.nopend)::after{background:radial-gradient(circle at 35% 30%,#f6dc9a,#bd8d41 55%,#6e4c1d);box-shadow:0 0 0 3px #4a2c14,0 4px 10px rgba(0,0,0,.55)}
+.arm{width:5px;margin-left:-2.5px;background:linear-gradient(90deg,#767c86,#eceff4 45%,#69707a)}
+@media (orientation:landscape) and (max-height:520px){.sc{display:none}}
+#tnHz{display:block;white-space:pre-line;line-height:1.35}
+/* ═════════════ 11. OLD WEBVIEW FALLBACKS ═════════════ (Android 8 devices whose WebView is older than Chrome 111 have no color-mix()) */
+@supports not (color:color-mix(in srgb,red,blue)){
+  .hero{box-shadow:var(--hin),0 14px 32px -12px var(--hsh)}
+  .arm i{background:var(--ac)}
+  .arm i::after{background:var(--lo)}
+  #bpm,#sbpm{text-shadow:none}
+  .rd{background:var(--ac);box-shadow:0 6px 16px rgba(0,0,0,.45),0 0 26px rgba(var(--acrgb,255,138,31),.4)}
+  .tr.on{background:rgba(var(--acrgb,255,138,31),.15)}
+  .btn.go{background:var(--ac);box-shadow:0 10px 22px -10px rgba(var(--acrgb,255,138,31),.75)}
+  .chips button.on,.pads button.on{box-shadow:0 6px 14px -6px rgba(var(--acrgb,255,138,31),.7)}
+  .tn-meter{background:linear-gradient(90deg,var(--tr) 0 46%,var(--ok) 46% 54%,var(--tr) 54%)}
+  #tnBtn{background:var(--sf);border-color:var(--ac)}
+  nav{background:var(--sf)}
+  nav button.on{background:rgba(var(--acrgb,255,138,31),.14)}
+}
+/* ═════════════ 12. RESPONSIVE ═════════════ (hero height, metronome body, dial and tab width follow the screen) */
+:root{--hh:300px}
+@supports (height:clamp(1px,2vh,3px)){:root{--hh:clamp(236px,33vh,400px)}}
+.hero{height:var(--hh)}
+.arm{height:calc(var(--hh) - 62px)}
+.mbody{height:calc(var(--hh)*.667);width:calc(var(--hh)*.587);margin-left:calc(var(--hh)*-.2933)}
+.hero:not(.nopend)::before{width:calc(var(--hh)*.787);margin-left:calc(var(--hh)*-.3933)}
+.mbody::after{background:repeating-linear-gradient(180deg,rgba(255,236,200,.7) 0 1.5px,transparent 1.5px var(--tp,10.714px)) 0 var(--to,1.4px)}
+@supports (width:min(1px,2px)){.dial{width:min(100%,380px,max(170px,calc(100vh - var(--hh) - 220px)))}}
+@media (min-width:700px){:root{--maxw:620px}}
+@media (max-width:399px){nav button{font-size:9.5px;letter-spacing:-.01em}nav button.on{font-weight:600}nav button span{text-overflow:clip}}
+@media (max-width:359px){nav button{font-size:8.5px}.tab{padding-left:14px;padding-right:14px}}
+@media (orientation:landscape) and (max-height:520px){:root{--hh:230px}}
+</style>
+</head>
+<body>
+
+<div id="fl" aria-hidden="true"></div>
+
+<main>
+<h1 class="vh" data-i18n="app_title"></h1>
+
+<!-- ═════════════ TAB 0 · METRONOME ═════════════ -->
+<section class="tab on" id="t0">
+
+ <div class="hero" id="hero">
+   <canvas id="cv" aria-hidden="true"></canvas>
+   <div class="mbody"><svg class="sc" viewBox="0 0 176 200" aria-hidden="true"><text x="62" y="10.9">60</text><text x="62" y="32.4">100</text><text x="62" y="53.8">140</text><text x="62" y="75.2">180</text><text x="62" y="96.6">220</text><text x="62" y="118.1">260</text><text x="62" y="139.5">300</text></svg></div>
+   <div class="arm"><i id="wt" role="slider" tabindex="0" aria-orientation="vertical" data-i18n-aria="a_weight"></i></div>
+   <div class="top">
+     <div class="bw"><output id="bpm" aria-live="off" data-i18n-aria="a_bpm"></output><span class="unit">BPM</span></div>
+     <button id="nm" class="tempo" aria-haspopup="dialog"></button>
+   </div>
+   <span id="phase"></span>
+ </div>
+
+ <div class="dots" id="dots"></div>
+
+ <div class="dial" id="dial">
+  <div class="ring" id="dring" role="slider" tabindex="0" data-i18n-aria="a_wheel" aria-valuemin="20" aria-valuemax="300">
+   <svg id="dsvg" viewBox="0 0 240 240" aria-hidden="true"></svg></div>
+  <button class="pl rd" aria-label="Start"></button>
+ </div>
+
+ <div class="row tools"><button class="btn" id="tap" data-i18n="tap"></button><button class="btn" id="stg" data-i18n="stage"></button></div>
+
+ <div class="card grid">
+   <label><span data-i18n="beats"></span><select data-k="beats" data-n></select></label>
+   <label><span data-i18n="nv"></span><select data-k="nv" data-n></select></label>
+   <label><span data-i18n="sound"></span><select data-k="sound"></select></label>
+   <label><span data-i18n="vis"></span><select data-k="vis"></select></label>
+   <label class="wide"><span data-i18n="vol"></span><input type="range" data-k="vol" data-n min="0.5" max="1" step="0.05"></label>
+ </div>
+
+ <details class="card"><summary data-i18n="sub"></summary>
+  <p class="mu" data-i18n="sub_p"></p>
+  <div class="chips" id="subc"></div>
+  <div class="pads" id="pads"></div>
+  <div class="row"><label><span data-i18n="sub_vol"></span><input type="range" data-k="sv" data-n min="0.1" max="1" step="0.05"></label></div>
+ </details>
+
+ <details class="card"><summary data-i18n="poly"></summary>
+  <p class="mu" data-i18n="poly_p"></p>
+  <label class="chk"><input type="checkbox" data-k="pl.on"><span data-i18n="on"></span></label>
+  <div class="chips" id="plc"></div>
+  <div class="row">
+    <label><span data-i18n="poly_n"></span><input type="number" inputmode="numeric" data-k="pl.n" data-n min="1" max="16"></label>
+    <label><span data-i18n="poly_snd"></span><select data-k="pl.snd" data-o="sound"></select></label>
+  </div>
+ </details>
+</section>
+
+<!-- ═════════════ TAB 1 · PRACTICE ═════════════ -->
+<section class="tab" id="t1">
+ <div class="card"><h2 data-i18n="pt"></h2><p class="mu" data-i18n="pt_p"></p>
+  <div class="row">
+    <div class="fx"><span class="mu" data-i18n="today"></span><div class="big" id="tod">0:00</div></div>
+    <div class="fx"><span class="mu" data-i18n="session"></span><div class="big" id="ses">0:00</div></div>
+    <button class="btn" id="rs" data-i18n="reset_s"></button>
+  </div></div>
+ <div class="card"><h2 data-i18n="tr_t"></h2><p class="mu" data-i18n="tr_p"></p>
+  <label class="chk"><input type="checkbox" data-k="tr.on"><span data-i18n="on"></span></label>
+  <div class="row">
+    <label><span data-i18n="tr_play"></span><input type="number" inputmode="numeric" data-k="tr.play" data-n min="1" max="16"></label>
+    <label><span data-i18n="tr_mute"></span><input type="number" inputmode="numeric" data-k="tr.mute" data-n min="1" max="16"></label>
+  </div></div>
+ <div class="card"><h2 data-i18n="rp_t"></h2><p class="mu" data-i18n="rp_p"></p>
+  <label class="chk"><input type="checkbox" data-k="rp.on"><span data-i18n="on"></span></label>
+  <div class="row">
+    <label><span data-i18n="rp_step"></span><input type="number" inputmode="numeric" data-k="rp.step" data-n min="1" max="30"></label>
+    <label><span data-i18n="rp_every"></span><input type="number" inputmode="numeric" data-k="rp.every" data-n min="1" max="32"></label>
+    <label><span data-i18n="rp_target"></span><input type="number" inputmode="numeric" data-k="rp.target" data-n min="20" max="300"></label>
+  </div>
+  <p class="mu small" id="rpInfo"></p></div>
+</section>
+
+<!-- ═════════════ TAB 2 · TEMPLATES ═════════════ -->
+<section class="tab" id="t2">
+ <div class="row"><input id="songName" type="text" maxlength="40" data-i18n-ph="song_ph" data-i18n-aria="song_ph"><button class="btn" id="saveSong" data-i18n="save_cur"></button></div>
+ <div id="songs"></div>
+</section>
+
+<!-- ═════════════ TAB 3 · SETTINGS ═════════════ -->
+<section class="tab" id="t3">
+ <div class="card">
+  <label class="chk"><input type="checkbox" data-k="voice"><span data-i18n="voice"></span></label>
+  <div class="row m0b"><label><span data-i18n="cnt_l"></span><select data-k="cnt"></select></label></div>
+  <label class="chk"><input type="checkbox" data-k="vib"><span data-i18n="vib"></span></label>
+  <label class="chk"><input type="checkbox" data-k="tint"><span data-i18n="tint"></span></label>
+  <label class="chk"><input type="checkbox" data-k="flash"><span data-i18n="flash"></span></label>
+  <label class="chk"><input type="checkbox" data-k="awake"><span data-i18n="awake"></span></label>
+ </div>
+ <div class="card grid">
+  <label><span data-i18n="theme"></span><select data-k="theme"></select></label>
+  <label><span data-i18n="lang"></span><select data-k="lang"></select></label>
+  <label class="wide"><span data-i18n="nn"></span><select data-k="nn"></select></label>
+ </div>
+ <div class="card">
+  <h2><span data-i18n="pal"></span>: <span id="palName"></span></h2>
+  <div class="swatches" id="palc"></div>
+ </div>
+ <p class="mu small" data-i18n="bg_note"></p>
+ <div class="row"><button class="btn" id="rst" data-i18n="reset"></button></div>
+</section>
+
+<!-- ═════════════ TAB 4 · TUNER ═════════════ -->
+<section class="tab" id="t4">
+ <div class="card">
+  <div class="tn-row">
+   <svg id="tnBass" viewBox="0 0 120 160" role="img" data-i18n-aria="tn_bass"></svg>
+   <div class="tn-mid"><b id="tnName">—</b><span id="tnSay" class="vh" aria-live="polite"></span><small id="tnHz"></small></div>
+   <svg id="tnTreble" viewBox="0 0 120 160" role="img" data-i18n-aria="tn_treble"></svg>
+  </div>
+  <div class="tn-meter"><i id="tnNeedle"></i></div>
+  <div class="tn-cents mu" id="tnCents"></div>
+  <div class="row"><button class="btn" id="tnBtn"></button></div>
+  <p class="mu small" id="tnMsg"></p>
+ </div>
+ <div class="card">
+  <div class="hh"><h2 data-i18n="tn_hist"></h2><button class="btn sm" id="hClear" data-i18n="tn_clear"></button></div>
+  <p class="mu small mt0" id="hHint" data-i18n="tn_hist_empty"></p>
+  <div class="hist">
+   <svg id="hClef" viewBox="0 0 56 224" aria-hidden="true"></svg>
+   <div id="hScroll"><svg id="hNotes" viewBox="0 0 300 224" role="img" data-i18n-aria="tn_hist"></svg></div>
+  </div>
+ </div>
+</section>
+</main>
+
+<nav aria-label="Sections">
+ <button class="on" data-t="0" aria-controls="t0" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 21 10 4h4l2 17z"/><path d="m12 16 4-9"/></svg><span data-i18n="n0"></span></button>
+ <button data-t="1" aria-controls="t1"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2M9 2h6"/></svg><span data-i18n="n1"></span></button>
+ <button data-t="2" aria-controls="t2"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span data-i18n="n2"></span></button>
+ <button data-t="3" aria-controls="t3"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg><span data-i18n="n3"></span></button>
+ <button data-t="4" aria-controls="t4"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4"/></svg><span data-i18n="n4"></span></button>
+</nav>
+
+<div id="stage" role="dialog" aria-modal="true" data-i18n-aria="stage">
+ <div id="sname"></div><div id="sbpm">100</div>
+ <div class="row"><button class="btn" id="stPrev" data-i18n="back"></button><button class="btn go pl"></button><button class="btn" id="stNext" data-i18n="next"></button></div>
+ <button class="btn mt12" id="stClose" data-i18n="close"></button>
+</div>
+
+<div id="tsheet" role="dialog" aria-modal="true" aria-labelledby="tshT"><div class="sheet"><div class="grab" aria-hidden="true"></div><h2 id="tshT" data-i18n="tempo"></h2><div id="tlist"></div><button class="btn full" id="tshX" data-i18n="close"></button></div></div>
+
+<div id="permDlg" role="dialog" aria-modal="true" aria-labelledby="pdT" aria-describedby="pdX">
+ <div class="pbox">
+  <h2 id="pdT"></h2>
+  <p id="pdX"></p>
+  <div class="row"><button class="btn" id="pdNo"></button><button class="btn go" id="pdYes"></button></div>
+ </div>
+</div>
+<div id="toast" role="status"></div>
+
+<script>
+/* ════════════════════════════════════════════════════════════════════
+   0. UTILS
+   ════════════════════════════════════════════════════════════════════ */
+const $  = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const clone = o => JSON.parse(JSON.stringify(o));
+const setText = (e, s) => { if (e.textContent !== s) e.textContent = s; };
+const esc = s => String(s).replace(/[&<>"'`]/g, c => '&#' + c.charCodeAt(0) + ';');
+
+/** Writes html only when it changed (keeps focus and avoids rebuilding the DOM on every upd()). */
+const setHtml = (el, html) => {
+  if (el._h === html) return;
+  el._h = html;
+  const a = document.activeElement;
+  const idx = a && a !== el && el.contains(a) ? [...el.children].indexOf(a) : -1;
+  el.innerHTML = html;
+  if (idx >= 0 && el.children[idx]) el.children[idx].focus();
+};
+
+const CP = (window.Capacitor && window.Capacitor.Plugins) || {};
+/** Capacitor 3+ puts a plugin into Capacitor.Plugins only after registerPlugin(): look it up by name. */
+function plug(name) {
+  if (CP[name]) return CP[name];
+  const C = window.Capacitor;
+  try { if (C && C.registerPlugin && (!C.isPluginAvailable || C.isPluginAvailable(name))) return (CP[name] = C.registerPlugin(name)); } catch (e) {}
+  return null;
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   1. CONSTANTS
+   ════════════════════════════════════════════════════════════════════ */
+const BPM = { min: 20, max: 300 };
+const DIAL = { c: 120, rOut: 116, rIn: 80, tickR: 111, signX: 58 };
+
+/** Default settings. lang is always 'en' by default (not taken from the system). nn: note naming ('sci' | 'cls'). */
+const D = {
+  bpm: 100, beats: 4, nv: 4, acc: ['f', 'mf', 'mf', 'mf'],
+  sn: 1, sm: [1], sv: .5, sound: 'click',
+  voice: false, cnt: 'b', vol: .85, vis: 'pend', tint: true,
+  pl: { on: false, n: 2, snd: 'wood' },
+  vib: false, flash: false, awake: true,
+  tr: { on: false, play: 2, mute: 1 },
+  rp: { on: false, step: 5, every: 4, target: 140 },
+  theme: 'dark', pal: 'orange', lang: 'en', nn: 'sci'
+};
+
+const SN = {
+  click: ['square', 1400, .04], wood: ['triangle', 900, .08], beep: ['sine', 1000, .12],
+  soft: ['triangle', 600, .16], kick: ['sine', 180, .16], hat: []
+};
+const SK  = Object.keys(SN);
+const ACC = ['f', 'mf', 'p', 'mute'];
+const NVS = [1, 2, 4, 8, 16];
+const ACC_VOL = { f: 1, mf: .5, p: .2, mute: 0 };
+const FLASH_MIN_BEAT = .34;  // s; beats faster than ~3/s never flash (photosensitivity safety)
+const VOICE_LEAD = .15;      // s; speech starts earlier than the beat (synth latency, browser)
+const VOICE_LEAD_NATIVE = .25; // s; same for the Android TextToSpeech plugin (slower to start)
+const LOOK_FG = .1, LOOK_BG = 3; // s; how far ahead sounds are created (foreground / background)
+const HAPTIC_LEAD = .03;     // s; the buzz starts this much before the click
+const DISPLAY_LEAD = .02;    // s; picture appears ~1 frame after the draw call
+const LANGS = ['en', 'uk'];
+
+const PAL = {
+  orange: ['#ff8a1f', '#ffc247', '#e0b98a', '#f26a00', '#e69500', '#9a6b2f'],
+  blue:   ['#3b9eff', '#8fd0ff', '#a9c8e8', '#0a6ed1', '#0090e0', '#3d6a94'],
+  green:  ['#2fd18b', '#8ef0b8', '#a6d9bd', '#0d9060', '#12a150', '#3d7a5a'],
+  teal:   ['#1fd1d1', '#7aeaea', '#9fd6d6', '#0a8f9c', '#0aa6b8', '#3b7d85'],
+  purple: ['#a784ff', '#cbb8ff', '#c3b6e6', '#6f42e6', '#8a5cf0', '#6a5599'],
+  pink:   ['#ff5fa8', '#ff9ec9', '#e8b0c8', '#d81b78', '#e8408f', '#a04a6e'],
+  red:    ['#ff5a4d', '#ff9a85', '#e8aaa0', '#d92b20', '#e55a2b', '#a04a42'],
+  gold:   ['#ffd23f', '#ffe98a', '#e6d9a8', '#c99700', '#d9aa00', '#8a762a']
+};   // [dark ac, hi, lo, light ac, hi, lo]
+
+const PS = {
+  none: [1, [1]], eighths: [2, [1, 1]], triplet: [3, [1, 1, 1]], sixteenths: [4, [1, 1, 1, 1]],
+  quint: [5, [1, 1, 1, 1, 1]], sext: [6, [1, 1, 1, 1, 1, 1]], sept: [7, [1, 1, 1, 1, 1, 1, 1]],
+  swing: [3, [1, 0, 1]], dotted: [4, [1, 0, 0, 1]], gallop: [4, [1, 0, 1, 1]], revgallop: [4, [1, 1, 0, 1]],
+  pause3: [3, [1, 1, 0]], q3: [5, [1, 0, 1, 0, 1]], thirty2: [8, [1, 1, 1, 1, 1, 1, 1, 1]],
+  nonet: [9, [1, 1, 1, 1, 1, 1, 1, 1, 1]], dec: [10, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]]
+};
+const POLY_PRESETS = [[3, 2], [2, 3], [4, 3], [3, 4], [5, 4], [5, 3], [7, 4]];
+
+/** Select options: [value, i18n key or literal label]. */
+const OP = {
+  beats: [...Array(16)].map((_, i) => [i + 1, String(i + 1)]),
+  nv: [[1, 'nv1'], [2, 'nv2'], [4, 'nv4'], [8, 'nv8'], [16, 'nv16']],
+  sound: SK.map(k => [k, 's_' + k]),
+  cnt: [['b', 'cnt_b'], ['h', 'cnt_h']],
+  vis: [['pend', 'v_pend'], ['ring', 'v_ring'], ['bar', 'v_bar'], ['off', 'v_off']],
+  theme: [['auto', 'th_auto'], ['light', 'th_light'], ['dark', 'th_dark']],
+  lang: [['en', 'English'], ['uk', 'Українська']],
+  nn: [['sci', 'nn_sci'], ['cls', 'nn_cls']]
+};
+
+/** Tempo names: [upper bound (exclusive), name]. Descriptions are in I18N (td0…td8). */
+const NM = [[60, 'Largo'], [66, 'Larghetto'], [76, 'Adagio'], [108, 'Andante'], [120, 'Moderato'],
+            [156, 'Allegro'], [176, 'Vivace'], [200, 'Presto'], [999, 'Prestissimo']];
+const TR = NM.map((n, i) => ({ n: n[1], lo: i ? NM[i - 1][0] : BPM.min, hi: Math.min(n[0] - 1, BPM.max) }));
+
+/** Default templates (dk → I18N song_<dk>); localised names are never stored. */
+const DEFAULT_SONGS = [
+  { dk: 'c44', s: { bpm: 80, beats: 4, nv: 4, acc: ['f', 'mf', 'mf', 'mf'], sound: 'soft' } },
+  { dk: 'w34', s: { bpm: 90, beats: 3, nv: 4, acc: ['f', 'mf', 'mf'], sound: 'wood' } },
+  { dk: 'p32', s: { bpm: 70, beats: 3, nv: 4, acc: ['f', 'mf', 'mf'], sound: 'wood', pl: { on: true, n: 2, snd: 'soft' } } }
+];
+const DK = DEFAULT_SONGS.map(p => p.dk);
+const LEGACY = { 'Чотири чверті': 'c44', 'Вальс 3/4': 'w34', 'Три проти двох': 'p32' };
+const SONG_KEYS = ['bpm', 'beats', 'nv', 'acc', 'sn', 'sm', 'sv', 'sound', 'pl'];
+const MAX_SONGS = 50;
+
+const fmtTime = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+
+/** Spoken counting per language. lang = BCP-47 tag for speech synthesis. */
+const CNT = {
+  en: { lang: 'en-US', and: 'and',
+        n: ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen'] },
+  uk: { lang: 'uk-UA', and: 'і',
+        n: ['раз', 'два', 'три', 'чотири', 'п’ять', 'шість', 'сім', 'вісім', 'дев’ять', 'десять', 'одинадцять', 'дванадцять', 'тринадцять', 'чотирнадцять', 'п’ятнадцять', 'шістнадцять'] }
+};
+
+/* ───── Translations. Use t(key, ...args); {0}, {1} are placeholders. ───── */
+const I18N = {
+  en: {
+    app_title: 'Takt — metronome',
+    n0: 'Metronome', n1: 'Practice', n2: 'Templates', n3: 'Settings', n4: 'Tuner',
+    a_weight: 'Pendulum weight: tempo. Drag up for slower, down for faster',
+    a_bpm: 'Tempo, beats per minute',
+    a_wheel: 'Tempo wheel: rotate the outer ring; left half of the centre slower, right half faster',
+    start: 'Start', stop: 'Stop', tap: 'Tap', stage: 'Stage', tap_more: 'Tap once more in time',
+    back: 'Back', next: 'Next', close: 'Close', tempo: 'Tempo', tempo_aria: 'Tempo: {0}. Choose',
+    beats: 'Beats per bar', nv: 'Beat length', sound: 'Sound', vis: 'Visual', vol: 'Volume',
+    sub: 'Beat subdivision', sub_p: 'Triplets, quintuplets and other groups. Tap a note to mute it.', sub_vol: 'Subdivision volume',
+    poly: 'Polyrhythm', poly_p: 'A second voice divides the same bar differently: 3 against 2, 4 against 3…',
+    on: 'Enable', poly_n: 'Beats of the 2nd voice per bar', poly_snd: '2nd voice sound',
+    pt: 'Practice timer', pt_p: 'Counts time while the metronome plays.', today: 'Today', session: 'This session', reset_s: 'Reset session',
+    tr_t: 'Rhythm trainer', tr_p: 'Some bars play, some stay silent. Keep the tempo yourself.', tr_play: 'Bars playing', tr_mute: 'Bars silent',
+    rp_t: 'Tempo ramp', rp_p: 'The tempo changes by itself towards a target: up or down.',
+    rp_step: 'Step, BPM', rp_every: 'Every N bars', rp_target: 'Target, BPM',
+    rp_done: 'Target reached', rp_info: 'Bar {0} of {1}, then {2} BPM', target_hit: 'Target {0} BPM reached',
+    song_ph: 'Template name', save_cur: 'Save current', saved: 'Saved: {0}', loaded: 'Loaded: {0}',
+    too_many: 'Too many templates (max {0}). Delete some.', songs_empty: 'Save the current rhythm as a template to return to it quickly.',
+    rm_confirm: 'Delete?', rm_aria: 'Delete {0}', rm_sure: 'Confirm deletion', song_none: 'Untitled', save_first: 'Save a template first',
+    song_detail: '{0} BPM, {1}/{2}',
+    song_c44: 'Four quarters', song_w34: 'Waltz 3/4', song_p32: 'Three against two',
+    storage_fail: 'Could not save data: storage unavailable',
+    voice: 'Voice counts the beats', cnt_l: 'Counting style (not at fast tempos)', cnt_b: 'Whole beats: 1 2 3 4', cnt_h: 'Halves: 1 and 2 and',
+    vib: 'Vibration', tint: 'Screen colour on every beat', flash: 'Screen flash on every beat', awake: 'Keep the screen awake while playing',
+    theme: 'Theme', th_auto: 'Follow system', th_light: 'Light', th_dark: 'Dark',
+    lang: 'Language', nn: 'Note names', nn_sci: 'Scientific (C4)', nn_cls: 'Classical (c¹)',
+    pal: 'Colour scheme',
+    bg_note: 'The metronome tries to keep playing in the background and with the screen off (depends on the device and battery saver); in the background the screen does not flash or vibrate, to save CPU. Screen flash turns off at fast tempo (above ~3 per second): flashing can be dangerous with photosensitive epilepsy.',
+    reset: 'Reset settings', reset_done: 'Settings reset',
+    vib_na: 'Vibration unavailable: the app has no VIBRATE permission, or the device does not support it.',
+    vib_try: 'Test vibration. If you did not feel it, check your system vibration settings.',
+    voice_na: 'Voice is unavailable on this device',
+    voice_en: 'The voice for this language is not installed, so counting is in English. Install it: Settings → System → Languages → Text-to-speech.',
+    voice_fail: 'The voice engine did not respond. Install or enable a text-to-speech engine (Settings → System → Languages → Text-to-speech).',
+    ms: 'ms',
+    flash_warn: 'Warning: flashing can be dangerous with photosensitive epilepsy. At fast tempo the flash turns off.',
+    nv1: '1 · whole', nv2: '2 · half', nv4: '4 · quarter', nv8: '8 · eighth', nv16: '16 · sixteenth',
+    s_click: 'Click', s_wood: 'Wood', s_beep: 'Beep', s_soft: 'Soft', s_kick: 'Kick', s_hat: 'Hi-hat',
+    v_pend: 'Pendulum', v_ring: 'Ring', v_bar: 'Bar', v_off: 'No visual',
+    acc_f: 'strong', acc_mf: 'medium', acc_p: 'soft', acc_mute: 'muted', beat_aria: 'Beat {0}: {1}', pad_aria: 'Subdivision note {0}',
+    silence: 'Silence',
+    ps_none: 'No subdivision', ps_eighths: 'Eighths', ps_triplet: 'Triplets', ps_sixteenths: 'Sixteenths', ps_quint: 'Quintuplets',
+    ps_sext: 'Sextuplets', ps_sept: 'Septuplets', ps_swing: 'Swing', ps_dotted: 'Dotted', ps_gallop: 'Gallop',
+    ps_revgallop: 'Reverse gallop', ps_pause3: 'Triplet with rest', ps_q3: 'Quintuplet 1-3-5', ps_thirty2: 'Thirty-seconds',
+    ps_nonet: 'Nonuplets', ps_dec: 'Decuplets',
+    pal_orange: 'Orange', pal_blue: 'Blue', pal_green: 'Green', pal_teal: 'Teal', pal_purple: 'Purple', pal_pink: 'Pink', pal_red: 'Red', pal_gold: 'Gold',
+    td0: 'broad, very slow', td1: 'rather broad', td2: 'slow, calm', td3: 'at walking pace', td4: 'moderate',
+    td5: 'quick, fast', td6: 'lively, brisk', td7: 'very fast', td8: 'as fast as possible',
+    tn_bass: 'Note on the bass clef', tn_treble: 'Note on the treble clef', tn_hz: '{0} Hz',
+    tn_hist: 'Note history', tn_clear: 'Clear', tn_hist_empty: 'Play notes: they are written here like a melodic dictation.',
+    tn_on: 'Turn on microphone', tn_off: 'Stop',
+    tn_quiet: 'Too quiet. Bring the device closer to the sound source.', tn_unk: 'Sound detected, but the pitch is unclear. Play one clean note.',
+    allow: 'Allow', not_now: 'Not now', ok: 'Got it', again: 'Try again', cancel: 'Cancel',
+    p_mic_t: 'The tuner needs the microphone', p_mic_x: 'The tuner listens to your instrument to detect the note. Audio is not recorded or sent anywhere.',
+    p_blocked_t: 'Access blocked', p_blocked_x: 'Microphone permission is turned off, so the prompt will not appear again. Turn it on in the site settings (icon next to the address) or app settings (Settings → Apps → Takt → Permissions) and try again.',
+    p_na_t: 'Not available here',
+    p_content_x: 'Chrome does not allow requesting the microphone for a file opened from phone storage (content://). Use the installed app (APK) or open the page over https.',
+    p_denied_t: 'Access not granted', p_denied_x: 'The tuner does not work without microphone permission.',
+    err_noapi: 'This browser does not give access to the microphone.',
+    err_nohttps: 'The browser blocks the microphone because the page is not opened over https. In the installed app (APK) this works.',
+    err_nomic: 'Microphone not found.', err_busy: 'Could not open the microphone: another app is using it.', err_open: 'Could not open the microphone.'
+  },
+  uk: {
+    app_title: 'Такт — метроном',
+    n0: 'Метроном', n1: 'Практика', n2: 'Шаблони', n3: 'Параметри', n4: 'Тюнер',
+    a_weight: 'Тягарець маятника: темп. Тягніть угору — повільніше, вниз — швидше',
+    a_bpm: 'Темп, ударів на хвилину',
+    a_wheel: 'Колесо темпу: обертайте зовнішнє кільце; ліва половина центру повільніше, права швидше',
+    start: 'Старт', stop: 'Стоп', tap: 'Тап', stage: 'Сцена', tap_more: 'Тапайте в такт ще раз',
+    back: 'Назад', next: 'Далі', close: 'Закрити', tempo: 'Темп', tempo_aria: 'Темп: {0}. Обрати',
+    beats: 'Долі в такті', nv: 'Тривалість долі', sound: 'Звук', vis: 'Візуалізація', vol: 'Гучність',
+    sub: 'Поділ долі', sub_p: 'Тріолі, квінтолі та інші групи. Торкніться ноти, щоб вимкнути її.', sub_vol: 'Гучність поділу',
+    poly: 'Поліритмія', poly_p: 'Другий голос ділить цей самий такт інакше: 3 проти 2, 4 проти 3…',
+    on: 'Увімкнути', poly_n: 'Ударів 2-го голосу в такті', poly_snd: 'Звук 2-го голосу',
+    pt: 'Таймер практики', pt_p: 'Рахує час, поки метроном грає.', today: 'Сьогодні', session: 'Ця сесія', reset_s: 'Скинути сесію',
+    tr_t: 'Тренажер ритму', tr_p: 'Кілька тактів звучить, кілька мовчить. Тримайте темп самі.', tr_play: 'Звучить тактів', tr_mute: 'Тиша тактів',
+    rp_t: 'Розгін темпу', rp_p: 'Темп сам змінюється до цілі: вгору або вниз.',
+    rp_step: 'Крок, BPM', rp_every: 'Кожні N тактів', rp_target: 'Ціль, BPM',
+    rp_done: 'Ціль досягнуто', rp_info: 'Такт {0} з {1}, потім {2} BPM', target_hit: 'Ціль {0} BPM досягнуто',
+    song_ph: 'Назва шаблона', save_cur: 'Зберегти поточний', saved: 'Збережено: {0}', loaded: 'Завантажено: {0}',
+    too_many: 'Забагато шаблонів (максимум {0}). Видаліть непотрібні.', songs_empty: 'Збережіть поточний ритмічний шаблон, щоб швидко повернутись до нього.',
+    rm_confirm: 'Видалити?', rm_aria: 'Видалити {0}', rm_sure: 'Підтвердити видалення', song_none: 'Без назви', save_first: 'Спершу збережіть шаблон',
+    song_detail: '{0} BPM, {1}/{2}',
+    song_c44: 'Чотири чверті', song_w34: 'Вальс 3/4', song_p32: 'Три проти двох',
+    storage_fail: 'Не вдалося зберегти дані: сховище недоступне',
+    voice: 'Голос рахує долі', cnt_l: 'Як рахує (швидко не встигає)', cnt_b: 'Цілі долі: раз, два, три…', cnt_h: 'Половинні: раз і два і',
+    vib: 'Вібрація', tint: 'Колір екрана на кожну долю', flash: 'Спалах екрана на кожну долю', awake: 'Не вимикати екран під час гри',
+    theme: 'Тема', th_auto: 'Як у системі', th_light: 'Світла', th_dark: 'Темна',
+    lang: 'Мова', nn: 'Назви нот', nn_sci: 'Наукова (C4)', nn_cls: 'Класична (до¹)',
+    pal: 'Кольорова гама',
+    bg_note: 'Метроном намагається грати у фоні й при вимкненому екрані (залежить від пристрою й економії заряду); у фоні екран не блимає й не вібрує, щоб не вантажити процесор. Спалах вимикається на швидкому темпі (понад ~3 за секунду): миготіння може бути небезпечним при світлочутливій епілепсії.',
+    reset: 'Скинути налаштування', reset_done: 'Налаштування скинуто',
+    vib_na: 'Вібрація недоступна: немає дозволу VIBRATE в застосунку або пристрій її не підтримує.',
+    vib_try: 'Пробна вібрація. Якщо не відчули, перевірте налаштування вібрації в системі.',
+    voice_na: 'Голос недоступний на цьому пристрої',
+    voice_en: 'Голос цієї мови не встановлено, тому рахунок англійською. Встановіть його: Налаштування → Система → Мови → Синтез мовлення.',
+    voice_fail: 'Голосовий рушій не відповів. Встановіть або ввімкніть синтезатор мовлення (Налаштування → Система → Мови → Синтез мовлення).',
+    ms: 'мс',
+    flash_warn: 'Увага: миготіння небезпечне при світлочутливій епілепсії. На швидкому темпі спалах вимикається.',
+    nv1: '1 · ціла', nv2: '2 · половинна', nv4: '4 · чвертна', nv8: '8 · восьма', nv16: '16 · шістнадцята',
+    s_click: 'Клік', s_wood: 'Дерево', s_beep: 'Писк', s_soft: 'М’який', s_kick: 'Бас', s_hat: 'Хет',
+    v_pend: 'Маятник', v_ring: 'Коло', v_bar: 'Смуга', v_off: 'Без картинки',
+    acc_f: 'сильна', acc_mf: 'середня', acc_p: 'тиха', acc_mute: 'без звуку', beat_aria: 'Доля {0}: {1}', pad_aria: 'Нота поділу {0}',
+    silence: 'Тиша',
+    ps_none: 'Без поділу', ps_eighths: 'Восьмі', ps_triplet: 'Тріолі', ps_sixteenths: 'Шістнадцяті', ps_quint: 'Квінтолі',
+    ps_sext: 'Секстолі', ps_sept: 'Септолі', ps_swing: 'Свінг', ps_dotted: 'Пунктир', ps_gallop: 'Галоп',
+    ps_revgallop: 'Зворотний галоп', ps_pause3: 'Тріоль з паузою', ps_q3: 'Квінтоль 1-3-5', ps_thirty2: 'Тридцять другі',
+    ps_nonet: 'Нонолі', ps_dec: 'Децимолі',
+    pal_orange: 'Помаранчева', pal_blue: 'Синя', pal_green: 'Зелена', pal_teal: 'Бірюзова', pal_purple: 'Фіолетова', pal_pink: 'Рожева', pal_red: 'Червона', pal_gold: 'Золота',
+    td0: 'широко, дуже повільно', td1: 'досить широко', td2: 'повільно, спокійно', td3: 'ходою, у спокійному русі', td4: 'помірно',
+    td5: 'жваво, швидко', td6: 'живо, бадьоро', td7: 'дуже швидко', td8: 'якнайшвидше',
+    tn_bass: 'Нота на басовому ключі', tn_treble: 'Нота на скрипковому ключі', tn_hz: '{0} Гц',
+    tn_hist: 'Історія нот', tn_clear: 'Очистити', tn_hist_empty: 'Грайте ноти: вони записуються тут як нотний диктант.',
+    tn_on: 'Увімкнути мікрофон', tn_off: 'Зупинити',
+    tn_quiet: 'Тихо. Піднесіть пристрій ближче до джерела звуку.', tn_unk: 'Звук є, але висоту не визначено. Зіграйте одну чисту ноту.',
+    allow: 'Дозволити', not_now: 'Не зараз', ok: 'Зрозуміло', again: 'Ще раз', cancel: 'Скасувати',
+    p_mic_t: 'Тюнеру потрібен мікрофон', p_mic_x: 'Тюнер слухає звук інструмента, щоб визначити ноту. Запис не зберігається й нікуди не передається.',
+    p_blocked_t: 'Доступ заблоковано', p_blocked_x: 'Дозвіл на мікрофон вимкнено, тож вікно запиту більше не з’являється. Увімкніть його в налаштуваннях сайту (значок біля адреси) або застосунку (Налаштування → Застосунки → Такт → Дозволи) і спробуйте ще раз.',
+    p_na_t: 'Тут це недоступно',
+    p_content_x: 'Chrome не дозволяє запитувати мікрофон для файла, відкритого з пам’яті телефона (адреса content://). У встановленому застосунку (APK) або на сторінці за https-адресою вікно дозволу з’явиться.',
+    p_denied_t: 'Доступ не надано', p_denied_x: 'Без дозволу на мікрофон тюнер не працює.',
+    err_noapi: 'Цей браузер не дає доступу до мікрофона.',
+    err_nohttps: 'Браузер не дає доступу до мікрофона, бо сторінку відкрито без https. У встановленому застосунку (APK) це працюватиме.',
+    err_nomic: 'Мікрофон не знайдено.', err_busy: 'Не вдалося відкрити мікрофон: пристрій зайнятий іншою програмою.', err_open: 'Не вдалося відкрити мікрофон.'
+  }
+};
+/** Translate a key into the current language (falls back to English, then to the key itself). */
+function t(key, ...a) {
+  let s = (I18N[S.lang] || I18N.en)[key];
+  if (s === undefined) s = I18N.en[key];
+  if (s === undefined) s = String(key);
+  a.forEach((v, i) => { s = s.replace('{' + i + '}', v); });
+  return s;
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   2. STORAGE & SANITIZING
+   ════════════════════════════════════════════════════════════════════ */
+const storeGet = (key, fallback) => {
+  try { const v = JSON.parse(localStorage.getItem(key)); return v == null ? fallback : v; }
+  catch (e) { return fallback; }
+};
+const storeSet = (key, value) => {
+  try { localStorage.setItem(key, JSON.stringify(value)); }
+  catch (e) { if (!storeSet.warned) { storeSet.warned = true; setTimeout(() => toast(t('storage_fail'), 5000), 0); } }
+};
+
+/** Accepts anything, returns ONLY valid fields — a corrupt record cannot break the app. */
+function sanitize(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  const s = raw;
+  const isNum = v => typeof v === 'number' && isFinite(v);
+  const num  = (k, a, b, round) => { if (isNum(s[k])) { out[k] = clamp(s[k], a, b); if (round) out[k] = Math.round(out[k]); } };
+  const oneOf = (k, list) => { if (list.includes(s[k])) out[k] = s[k]; };
+
+  num('bpm', BPM.min, BPM.max, true); num('beats', 1, 16, true); num('vol', .5, 1); num('sv', .1, 1);
+  oneOf('nv', NVS); oneOf('sound', SK); oneOf('vis', ['pend', 'ring', 'bar', 'off']);
+  oneOf('cnt', ['b', 'h']); oneOf('theme', ['auto', 'light', 'dark']); oneOf('pal', Object.keys(PAL));
+  oneOf('lang', LANGS); oneOf('nn', ['sci', 'cls']);
+  ['voice', 'tint', 'vib', 'flash', 'awake'].forEach(k => { if (typeof s[k] === 'boolean') out[k] = s[k]; });
+
+  if (Array.isArray(s.acc) && s.acc.length) out.acc = s.acc.slice(0, 16).map(a => ACC.includes(a) ? a : 'mf');
+  if (Number.isInteger(s.sn) && s.sn >= 1 && s.sn <= 16 && Array.isArray(s.sm) && s.sm.length === s.sn) {
+    out.sn = s.sn; out.sm = s.sm.map((x, i) => i ? (x ? 1 : 0) : 1);
+  }
+  const nested = (key, fill) => {
+    const p = s[key];
+    if (p && typeof p === 'object') {
+      const r = {};
+      const n = (j, a, b) => { if (isNum(p[j])) r[j] = clamp(Math.round(p[j]), a, b); };
+      if (typeof p.on === 'boolean') r.on = p.on;
+      fill(r, n, p);
+      out[key] = r;
+    }
+  };
+  nested('pl', (r, n, p) => { n('n', 1, 16); if (SK.includes(p.snd)) r.snd = p.snd; });
+  nested('tr', (r, n) => { n('play', 1, 16); n('mute', 1, 16); });
+  nested('rp', (r, n) => { n('step', 1, 30); n('every', 1, 32); n('target', BPM.min, BPM.max); });
+  return out;
+}
+
+/** Turns anything into a FULL template (all SONG_KEYS), filling gaps from D. */
+function cleanSong(raw) {
+  const n = sanitize(raw), song = {};
+  SONG_KEYS.forEach(k => { song[k] = clone(k in n ? n[k] : D[k]); });
+  song.pl = Object.assign({}, D.pl, n.pl);
+  return song;
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   3. APP STATE
+   ════════════════════════════════════════════════════════════════════ */
+let S = Object.assign(clone(D), sanitize(storeGet('takt.state', {})));
+['tr', 'rp', 'pl'].forEach(k => { S[k] = Object.assign({}, D[k], S[k]); });
+
+/** Debounced save (upd() fires many times per second while dragging); immediate on hide/close. */
+const saveState = (() => {
+  let h;
+  const now = () => { clearTimeout(h); storeSet('takt.state', S); };
+  addEventListener('pagehide', now);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) now(); });
+  return () => { clearTimeout(h); h = setTimeout(now, 300); };
+})();
+
+/** Practice-timer key: LOCAL date, not UTC. */
+const dayKey = () =>
+  'takt.practice.' + new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+
+let curDayKey = dayKey();
+let today = Number(storeGet(curDayKey, 0)) || 0;
+let sess  = 0;
+
+let songs = (() => {
+  const saved = storeGet('takt.songs', null);
+  return (Array.isArray(saved) ? saved : DEFAULT_SONGS)
+    .filter(p => p && typeof p === 'object' && p.s)
+    .map(p => {
+      const name = String(p.name || '').slice(0, 40);
+      return { name, dk: DK.includes(p.dk) ? p.dk : (LEGACY[name] || ''), s: cleanSong(p.s) };
+    });
+})();
+const songName = p => p.dk ? t('song_' + p.dk) : (p.name || t('song_none'));
+let curSong = -1;
+
+/* Playback state (not saved) */
+let ctx, playing = false, secTimer;
+let schedTime = 0, frac = 0, lastD = .6, curEv = null, barDone = 0;   // schedule position: time, phase in the beat, last beat length
+let beat = 0, bar = 0, evCount = 0, rampBars = 0;
+let visQueue = [];
+const IDLE_EVENT = { t: 0, d: .6, c: -1, bs: 0, bd: 2.4, i: -1 };
+let lastEv = IDLE_EVENT;
+let glow = 0, overlay = 0;
+let wakeLock, rafId;
+let tabIdx = 0;
+let themeApplied;
+let tickAt = 0, tickFrac = 0, lastSave = 0;
+
+
+/* ════════════════════════════════════════════════════════════════════
+   4. DOM CACHE
+   ════════════════════════════════════════════════════════════════════ */
+const el = {
+  fl: $('#fl'), kg: null, hero: $('#hero'), arm: $('.arm'), weight: $('#wt'), phase: $('#phase'),
+  stage: $('#stage'), sheet: $('#tsheet'), main: $('main'), nav: $('nav')
+};
+const cv  = $('#cv');
+const G   = cv.getContext('2d');
+const dotsEl = $('#dots');
+const dpr = window.devicePixelRatio || 1;
+let col = {};
+
+const dataEls = $$('[data-k]');
+dataEls.forEach(e => { e._p = e.dataset.k.split('.'); });
+const rangeEls = $$('input[type=range]');
+const i18nText = $$('[data-i18n]'), i18nAria = $$('[data-i18n-aria]'), i18nPh = $$('[data-i18n-ph]');
+
+
+/* ════════════════════════════════════════════════════════════════════
+   5. UI: language, toast, tempo, theme, upd()
+   ════════════════════════════════════════════════════════════════════ */
+function toast(msg, ms) {
+  const el_ = $('#toast');
+  el_.textContent = msg; el_.classList.add('on');
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => el_.classList.remove('on'), ms || 2400);
+}
+
+/** Fills every <select> from OP in the current language. */
+function buildSelects() {
+  $$('select[data-k]').forEach(s => {
+    const list = OP[s.dataset.o || s.dataset.k];
+    if (list) s.innerHTML = list.map(([v, k]) => `<option value="${v}">${esc(t(k))}</option>`).join('');
+  });
+}
+
+/** Applies the language to all static texts, selects, dynamic lists. Call after S.lang changes. */
+function applyLang() {
+  document.documentElement.lang = S.lang;
+  document.title = t('app_title');
+  ttsEn = false;
+  i18nText.forEach(e => setText(e, t(e.dataset.i18n)));
+  i18nAria.forEach(e => e.setAttribute('aria-label', t(e.dataset.i18nAria)));
+  i18nPh.forEach(e => { e.placeholder = t(e.dataset.i18nPh); });
+  buildSelects();
+  syncPlayButtons();
+  renderSongs();
+  setText($('#tnBtn'), t(tuner.ac ? 'tn_off' : 'tn_on'));
+  tunerShow(tuner.cur || 0);
+  upd();
+}
+
+function fixAcc() {
+  const a = [];
+  for (let i = 0; i < S.beats; i++) a.push(S.acc[i] || (i ? 'mf' : 'f'));
+  S.acc = a;
+  if (beat >= S.beats) beat = 0;
+}
+
+/** The ONLY way to change tempo: rounds, clamps and refreshes the UI. */
+function setBpm(v) { S.bpm = clamp(Math.round(v) || S.bpm, BPM.min, BPM.max); upd(); }
+
+function readColors() {
+  const c = getComputedStyle(el.hero);
+  ['ac', 'hi', 'lo', 'ln', 'mu'].forEach(k => { col[k] = c.getPropertyValue('--' + k).trim(); });
+}
+
+const isLightTheme = () =>
+  S.theme === 'light' || (S.theme === 'auto' && matchMedia('(prefers-color-scheme:light)').matches);
+
+function syncChrome() {
+  const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  const meta = $('meta[name=theme-color]');
+  if (meta && bg) meta.content = bg;
+  const sb = plug('StatusBar');
+  if (sb) try {
+    sb.setBackgroundColor({ color: bg }).catch(() => {});
+    sb.setStyle({ style: isLightTheme() ? 'LIGHT' : 'DARK' }).catch(() => {});
+  } catch (e) {}
+}
+
+/* WCAG helpers: text colour on accent, accent usable as text */
+const rgbOf = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+const relLum = hex => {
+  const [r, g, b] = rgbOf(hex).map(v => { v /= 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); });
+  return .2126 * r + .7152 * g + .0722 * b;
+};
+const contrast = (a, b) => { const x = relLum(a), y = relLum(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+const toHex = rgb => '#' + rgb.map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+const onColor = hex => contrast('#1a0e00', hex) >= contrast('#ffffff', hex) ? '#1a0e00' : '#ffffff';
+const textAccent = (hex, bg) => {
+  if (!/^#[0-9a-f]{6}$/i.test(hex) || !/^#[0-9a-f]{6}$/i.test(bg)) return hex;
+  let c = hex, k = 0;
+  while (contrast(c, bg) < 4.5 && k++ < 20) c = toHex(rgbOf(hex).map(v => v * (1 - k * .05)));
+  return c;
+};
+
+/** UI takes the palette for the current theme; the hero is always dark. */
+function applyPalette() {
+  const p = PAL[S.pal] || PAL.orange;
+  const dark = p.slice(0, 3), ui = isLightTheme() ? p.slice(3) : dark;
+  const rgbStr = h => { const n = parseInt(String(h).replace('#', '').slice(0, 6), 16); return ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255); };
+  const setColors = (node, c) => {
+    ['ac', 'hi', 'lo'].forEach((k, i) => node.style.setProperty('--' + k, c[i]));
+    node.style.setProperty('--acrgb', rgbStr(c[0]));          // plain r,g,b for rgba() fallbacks on WebViews without color-mix()
+  };
+  setColors(document.documentElement, ui);
+  setColors(el.hero, ui);
+  document.documentElement.style.setProperty('--on', onColor(ui[0]));
+  const pageBg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  document.documentElement.style.setProperty('--act', textAccent(ui[0], pageBg));
+  readColors();
+}
+
+/** upd() — MAIN UI FUNCTION. Call after EVERY change of S. Cheap: heavy parts rebuild only on change. */
+function upd() {
+  fixAcc();
+
+  const tempoName = NM.find(n => S.bpm < n[0])[1];
+  $('#bpm').value = S.bpm;
+  $('#sbpm').textContent = S.bpm;
+  $('#nm').textContent = tempoName;
+  $('#nm').setAttribute('aria-label', t('tempo_aria', tempoName));
+
+  setHtml($('#dots'), S.acc.map((a, i) =>
+    `<button data-i="${i}" data-a="${a}" aria-label="${esc(t('beat_aria', i + 1, t('acc_' + a)))}"></button>`).join(''));
+
+  dataEls.forEach(e => {
+    const v = e._p.reduce((o, k) => o[k], S);
+    if (e.type === 'checkbox') e.checked = v;
+    else if (e !== document.activeElement || e.type === 'range') e.value = v;
+  });
+
+  setHtml($('#pads'), S.sm.map((on, i) =>
+    `<button data-p="${i}" class="${on ? 'on' : ''}" aria-pressed="${!!on}"${i ? '' : ' disabled'} aria-label="${esc(t('pad_aria', i + 1))}"></button>`).join(''));
+  setHtml($('#subc'), Object.keys(PS).map(k => {
+    const on = PS[k][0] === S.sn && PS[k][1].join() === S.sm.join();
+    return `<button data-s="${k}" class="${on ? 'on' : ''}" aria-pressed="${on}">${esc(t('ps_' + k))}</button>`;
+  }).join(''));
+  setHtml($('#plc'), POLY_PRESETS.map(([a, b]) => {
+    const on = S.pl.on && S.beats === a && S.pl.n === b;
+    return `<button data-r="${a}:${b}" class="${on ? 'on' : ''}" aria-pressed="${on}">${a}:${b}</button>`;
+  }).join(''));
+
+  el.hero.className = 'hero' + (S.vis === 'pend' ? '' : ' nopend') + (S.vis === 'ring' || S.vis === 'bar' ? ' v-' + S.vis : '');
+
+  if (S.theme === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.dataset.theme = S.theme;
+  if (themeApplied !== S.theme + S.pal) { themeApplied = S.theme + S.pal; applyPalette(); syncChrome(); }
+  $('#palName').textContent = t('pal_' + S.pal);
+  setHtml($('#palc'), Object.keys(PAL).map(k =>
+    `<button class="sw${k === S.pal ? ' on' : ''}" data-c="${k}" style="--c:${PAL[k][0]}" aria-pressed="${k === S.pal}" aria-label="${esc(t('pal_' + k))}"></button>`).join(''));
+
+  $('#rpInfo').textContent = S.rp.on
+    ? (S.bpm === S.rp.target
+        ? t('rp_done')
+        : t('rp_info', rampBars + 1, S.rp.every, S.bpm + (S.rp.target > S.bpm ? 1 : -1) * Math.min(S.rp.step, Math.abs(S.rp.target - S.bpm))))
+    : '';
+
+  el.arm.style.setProperty('--w', (S.bpm - BPM.min) / (BPM.max - BPM.min));
+  el.weight.setAttribute('aria-valuenow', S.bpm);
+  el.weight.setAttribute('aria-valuetext', S.bpm + ' BPM');
+  $('#kf').setAttribute('transform', `rotate(${S.bpm * 6} 120 120)`);
+  const dial = $('#dring');
+  dial.setAttribute('aria-valuenow', S.bpm);
+  dial.setAttribute('aria-valuetext', S.bpm + ' BPM');
+
+  rangeEls.forEach(e => { e.style.setProperty('--p', ((e.value - e.min) / (e.max - e.min) * 100) + '%'); });
+
+  saveState();
+  if (!playing) paint(0, -1);
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   6. AUDIO
+   ════════════════════════════════════════════════════════════════════
+   Every sound → gain → master gain → compressor → output. Output = speakers in the foreground
+   or a hidden <audio> (bgDest) in the background, so the sound survives a locked screen. */
+let master = null, bgDest = null, bgAudio = null, noiseBuf = null;
+
+function route() { return document.hidden && bgAudio && !bgAudio.paused ? bgDest : ctx.destination; }
+
+function getMaster() {
+  if (!master) {
+    master = ctx.createGain();
+    master.gain.value = 3;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -1; comp.knee.value = 0; comp.ratio.value = 20;
+    comp.attack.value = .001; comp.release.value = .1;
+    master.connect(comp);
+    comp.connect(route());
+  }
+  return master;
+}
+function dropMaster() { if (master) { try { master.disconnect(); } catch (e) {} master = null; } }
+
+function initBgAudio() {
+  if (bgAudio || !ctx.createMediaStreamDestination) return;
+  try {
+    bgDest = ctx.createMediaStreamDestination();
+    bgAudio = document.createElement('audio');
+    bgAudio.setAttribute('playsinline', '');
+    bgAudio.srcObject = bgDest.stream;
+  } catch (e) { bgAudio = bgDest = null; }
+}
+
+/** Schedules ONE sound at time t (ctx clock). v — relative level, pitch — multiplier, kind — key of SN. */
+function snd(t0, v, pitch, kind) {
+  if (v <= 0) return;
+  kind = kind || S.sound;
+  const m = ctx.createGain();
+  m.connect(getMaster());
+  const level = v * 2.5 * Math.pow(S.vol, 1.2);
+
+  if (kind === 'hat') {
+    if (!noiseBuf || noiseBuf.sampleRate !== ctx.sampleRate) {
+      noiseBuf = ctx.createBuffer(1, Math.round(ctx.sampleRate * .08), ctx.sampleRate);
+      const data = noiseBuf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    }
+    const src = ctx.createBufferSource(), hp = ctx.createBiquadFilter();
+    src.buffer = noiseBuf; hp.type = 'highpass'; hp.frequency.value = 6000 * pitch;
+    src.connect(hp); hp.connect(m);
+    m.gain.setValueAtTime(level, t0);
+    m.gain.exponentialRampToValueAtTime(.001, t0 + .05);
+    src.start(t0);
+    return;
+  }
+  const [type, freq, dur] = SN[kind] || SN.click;
+  const osc = ctx.createOscillator();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq * pitch, t0);
+  if (kind === 'kick') osc.frequency.exponentialRampToValueAtTime(40, t0 + dur);
+  m.gain.setValueAtTime(Math.max(level * (type === 'square' ? .5 : 1), .0002), t0);
+  m.gain.exponentialRampToValueAtTime(.001, t0 + dur);
+  osc.connect(m); osc.start(t0); osc.stop(t0 + dur + .02);
+}
+
+/* ───── Spoken counting ─────
+   In the APK the WebView normally has NO speech synthesis, so the native TextToSpeech plugin is used
+   (@capacitor-community/text-to-speech). In a browser — speechSynthesis with a voice picked for the language. */
+const TTS = plug('TextToSpeech');
+let voices = [], ttsLangs = null, ttsEn = false;
+const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+const canSpeak = () => !!TTS || (!NATIVE && !!window.speechSynthesis);   // APK WebView: speechSynthesis is silent, don't trust it
+let leadNative = VOICE_LEAD_NATIVE, ttsFails = 0, spokeAt = 0;           // leadNative self-calibrates to the device's engine latency
+if (TTS && TTS.addListener) {
+  try { Promise.resolve(TTS.addListener('onRangeStart', () => {          // fires when the engine really starts the word
+    if (!spokeAt) return;
+    leadNative = Math.min(.7, Math.max(.1, leadNative * .7 + ((performance.now() - spokeAt) / 1000 + .03) * .3)); spokeAt = 0;
+  })).catch(() => {}); } catch (e) {}
+}
+function loadVoices() { try { voices = (window.speechSynthesis && speechSynthesis.getVoices()) || []; } catch (e) { voices = []; } }
+function voiceFor(lang) {
+  const p = lang.slice(0, 2).toLowerCase();
+  const m = voices.filter(v => String(v.lang).replace('_', '-').toLowerCase().indexOf(p) === 0);
+  return m.find(v => v.localService) || m[0] || null;
+}
+if (window.speechSynthesis) {
+  loadVoices();
+  try { speechSynthesis.addEventListener('voiceschanged', loadVoices); } catch (e) { speechSynthesis.onvoiceschanged = loadVoices; }
+}
+if (TTS && TTS.getSupportedLanguages) {
+  try { Promise.resolve(TTS.getSupportedLanguages()).then(r => { ttsLangs = (r && r.languages) || null; }).catch(() => {}); } catch (e) {}
+}
+/** Does the native engine have this language? (unknown list → assume yes) */
+const ttsHas = L => !ttsLangs || !ttsLangs.length || ttsLangs.some(x => String(x).replace('_', '-').toLowerCase().indexOf(L) === 0);
+
+/** Native speech. Missing language → counting switches to English instead of staying silent. A not-yet-ready engine or one
+    glitch never changes the language; only a real "language not supported" or 3 failures in a row do. */
+function speakNative(text, lang, volume, retry) {
+  const en = lang.slice(0, 2) === 'en';
+  const warn = () => { if (!speakNative.warned) { speakNative.warned = true; toast(t('voice_fail'), 7000); } };
+  const fallback = () => { if (!en) { ttsEn = true; ttsFails = 0; if (!speakNative.told) { speakNative.told = true; toast(t('voice_en'), 8000); } } else warn(); };
+  const fail = e => {
+    const msg = String((e && (e.message || e.code)) || e);
+    if (volume === 0 && retry !== false && /not yet initialized|unimplemented|not available/i.test(msg)) {   // engine still starting: retry the warm-up
+      setTimeout(() => speakNative(text, lang, volume, false), 600); return;
+    }
+    if (/not supported/i.test(msg)) { fallback(); return; }
+    if (++ttsFails >= 3) { ttsFails = 0; if (/not yet initialized|unimplemented|not available/i.test(msg)) warn(); else fallback(); }
+  };
+  try {
+    if (volume !== 0) spokeAt = performance.now();
+    Promise.resolve(TTS.speak({ text, lang, rate: 1.5, volume: volume == null ? 1 : volume, queueStrategy: 0 }))
+      .then(() => { ttsFails = 0; }).catch(fail);
+  } catch (e) { warn(); }
+}
+/** Says beat number i (0-based), or "and" when i < 0, RIGHT NOW. */
+function speakNow(i) {
+  if (TTS) {
+    const c = CNT[ttsEn || (S.lang !== 'en' && !ttsHas(S.lang)) ? 'en' : S.lang];
+    speakNative(i < 0 ? c.and : c.n[i], c.lang);
+    return;
+  }
+  if (!window.speechSynthesis) return;
+  let L = S.lang, v = voiceFor(CNT[L].lang);
+  if (!v && voices.length && L !== 'en') { L = 'en'; v = voiceFor('en'); }
+  const c = CNT[L], u = new SpeechSynthesisUtterance(i < 0 ? c.and : c.n[i]);
+  u.lang = c.lang; if (v) u.voice = v;
+  u.rate = 1.6;
+  try { if (speechSynthesis.pending) speechSynthesis.cancel(); speechSynthesis.speak(u); } catch (e) {}   // stale words are dropped, never queued
+}
+/** Says beat i at ctx time `at` (starts earlier: the speech engine needs time to start). */
+function say(at, i) {
+  setTimeout(() => { if (playing && S.voice) speakNow(i); },
+    Math.max(0, (at - ctx.currentTime - (TTS ? leadNative : VOICE_LEAD)) * 1000));
+}
+/** Wakes the speech engine inside the user's tap (iOS, some Androids, and the first native utterance are slow). */
+function warmVoice() {
+  if (!S.voice) return;
+  if (TTS) { speakNative('.', CNT[S.lang !== 'en' && !ttsHas(S.lang) ? 'en' : S.lang].lang, 0); return; }
+  if (!window.speechSynthesis) return;
+  loadVoices();
+  try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); } catch (e) {}
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   7. BEAT SCHEDULER
+   ════════════════════════════════════════════════════════════════════ */
+function onBar() {
+  const r = S.rp;
+  if (!r.on || S.bpm === r.target) return;
+  if (++rampBars >= r.every) {
+    rampBars = 0;
+    let n = S.bpm + (r.target > S.bpm ? 1 : -1) * r.step;
+    if ((r.target - S.bpm) * (r.target - n) <= 0) { n = r.target; toast(t('target_hit', n)); }
+    S.bpm = n;
+  }
+  upd();
+}
+
+const beatDur = () => 60 / S.bpm * 4 / S.nv;
+
+/** Timer for sched(). A Worker keeps ticking when the main thread is busy or the page is in the background. */
+const ticker = (() => {
+  let w = null, h = null, url = null;
+  return {
+    start(ms) {
+      this.stop();
+      const fallback = () => { h = setInterval(sched, ms); };
+      try {
+        url = url || URL.createObjectURL(new Blob(['let h;onmessage=e=>{clearInterval(h);if(e.data)h=setInterval(()=>postMessage(0),e.data)}'], { type: 'text/javascript' }));
+        w = new Worker(url);
+        w.onmessage = () => { if (playing) sched(); };
+        w.onerror = () => { if (w) { w.terminate(); w = null; fallback(); } };
+        w.postMessage(ms);
+      } catch (e) { w = null; fallback(); }
+    },
+    stop() { if (w) { w.terminate(); w = null; } clearInterval(h); h = null; }
+  };
+})();
+
+/** Creates everything that falls into the next LOOK_* seconds. Sounds are made at the last moment and the position
+ *  is a phase inside the beat (frac): ANY setting (tempo, volume, subdivision, polyrhythm…) is heard within ~0.1 s,
+ *  never one beat or one bar later. */
+function sched() {
+  if (schedTime < ctx.currentTime - .05) schedTime = ctx.currentTime + .03;   // timer was frozen: skip, do not burst
+  const end = ctx.currentTime + (document.hidden ? LOOK_BG : LOOK_FG);
+  while (schedTime < end - 1e-6) {
+    const d = beatDur();
+    const f1 = Math.min(1, frac + (end - schedTime) / d);
+    slice(schedTime, d, frac, f1);
+    lastD = d; schedTime += (f1 - frac) * d;
+    if (f1 < 1) { frac = f1; break; }
+    frac = 0;
+    if (++beat >= S.beats) { beat = 0; bar++; if (bar > barDone) { barDone = bar; onBar(); } }
+  }
+}
+
+/** Sounds, picture, voice for positions [a, b) of the current beat (fractions of the beat; t0 = time of position a). */
+function slice(t0, d, a, b) {
+  const at = f => t0 + (f - a) * d;
+  const accent = S.acc[beat] || 'mf';
+  const silent = S.tr.on && bar % (S.tr.play + S.tr.mute) >= S.tr.play;
+
+  if (!silent) {
+    S.sm.forEach((on, i) => {
+      const f = i / S.sn;
+      if (on && f >= a && f < b) snd(at(f), i ? S.sv : ACC_VOL[accent], i ? .8 : accent === 'f' ? 1.25 : accent === 'p' ? .9 : 1);
+    });
+    if (S.pl.on) for (let j = 0; j < S.pl.n; j++) {
+      const f = j * S.beats / S.pl.n - beat;             // 2nd voice: position inside THIS beat
+      if (f >= a && f < b) snd(at(f), .9, j ? 1 : 1.15, S.pl.snd);
+    }
+  }
+
+  if (a === 0) {                                          // the beat starts in this slice
+    curEv = { t: t0, d, a: accent, i: beat, c: evCount++, mu: silent, bs: t0, bd: S.beats * d };
+    if (!document.hidden) visQueue.push(curEv);
+    if (S.voice && !silent && !document.hidden && canSpeak()) {
+      const half = S.cnt === 'h';
+      if ((half ? d / 2 : d) >= .37) {
+        say(t0, beat);
+        if (half) say(t0 + d / 2, -1);
+      }
+    }
+  }
+  if (curEv) { curEv.d = d; curEv.bs = curEv.t - curEv.i * d; curEv.bd = S.beats * d; }   // tempo may change inside the beat
+}
+
+/** Moves the schedule position back by `sec` seconds (used to drop what was scheduled too far ahead). */
+function rewind(sec) {
+  while (sec > 0) {
+    const run = frac * lastD;
+    if (run > sec) { frac -= sec / lastD; return; }
+    sec -= run; frac = 1;
+    if (--beat < 0) { beat = S.beats - 1; bar--; }
+  }
+  if (frac >= 1) { frac = 0; if (++beat >= S.beats) { beat = 0; bar++; } }
+}
+
+/** After the output route changed (screen on/off): cut what is already scheduled, continue from the audible position. */
+function resync() {
+  dropMaster();
+  const t0 = ctx.currentTime + .03;
+  rewind(schedTime - t0); schedTime = t0;
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   8. DRAWING: ring/bar canvas, pendulum, flashes
+   ════════════════════════════════════════════════════════════════════ */
+let cvW = 0, cvH = 0, cvBlank = false;
+function measureCv() { cvW = cv.clientWidth; cvH = cv.clientHeight; cvBlank = false; if (cvW && !playing) paint(0, -1); }
+if (window.ResizeObserver) new ResizeObserver(measureCv).observe(cv); else addEventListener('resize', measureCv);
+
+/** ph — fraction of the bar elapsed (0…1); bi — index of the beat sounding now (-1 none). */
+function paint(ph, bi) {
+  if (!cvW) measureCv();
+  const w = cvW, h = cvH;
+  if (!w) return;
+  const draws = S.vis === 'ring' || S.vis === 'bar';
+  if (!draws && cvBlank) return;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  }
+  G.setTransform(dpr, 0, 0, dpr, 0, 0);
+  G.clearRect(0, 0, w, h);
+  cvBlank = !draws;
+  if (!draws) return;
+
+  const N = S.beats, M = S.pl.on ? S.pl.n : 0;
+  const ring = S.vis === 'ring';
+  const TOP = 66;
+  const cx = w / 2, cy = (h + TOP) / 2, R = Math.min(w, h - TOP) / 2 - 14;
+  const L = 16, T = w - 32, y1 = h - 84, y2 = h - 40;
+  const R_SIZE = { f: 9, mf: 6.5, p: 4.5, mute: 4 };
+  const TWO_PI = 6.2832;
+
+  const pos = (f, second) => {
+    const r = second ? R * .66 : R, a = -1.5708 + TWO_PI * f;
+    return ring ? [cx + r * Math.cos(a), cy + r * Math.sin(a)] : [L + T * f, second ? y2 : y1];
+  };
+  const dot = (x, y, r, color, big, hollow) => {
+    G.beginPath(); G.arc(x, y, big ? r * 1.4 : r, 0, 7); G.lineWidth = 2;
+    if (hollow) { G.strokeStyle = color; G.stroke(); } else { G.fillStyle = color; G.fill(); }
+  };
+
+  G.strokeStyle = col.ln; G.lineWidth = 2; G.beginPath();
+  if (ring) {
+    G.arc(cx, cy, R, 0, 7);
+    if (M) { G.moveTo(cx + R * .66, cy); G.arc(cx, cy, R * .66, 0, 7); }
+  } else {
+    G.moveTo(L, y1); G.lineTo(L + T, y1);
+    if (M) { G.moveTo(L, y2); G.lineTo(L + T, y2); }
+  }
+  G.stroke();
+
+  for (let i = 0; i < N; i++) {
+    S.sm.forEach((on, j) => {
+      if (j && on) { const [x, y] = pos((i + j / S.sn) / N, false); dot(x, y, 2.5, col.mu); }
+    });
+    const a = S.acc[i], [x, y] = pos(i / N, false);
+    dot(x, y, R_SIZE[a], a === 'mute' ? col.mu : col.hi, i === bi, a === 'mute');
+  }
+  for (let j = 0; j < M; j++) {
+    const f = j / M, [x, y] = pos(f, true);
+    dot(x, y, 6, col.lo, ph >= f && ph - f < .12);
+  }
+  G.strokeStyle = col.ac; G.lineWidth = 3; G.beginPath();
+  if (ring) {
+    const a = -1.5708 + TWO_PI * ph, u = Math.cos(a), v = Math.sin(a), r1 = (M ? R * .66 : R) - 14;
+    G.moveTo(cx + r1 * u, cy + r1 * v); G.lineTo(cx + (R + 8) * u, cy + (R + 8) * v);
+  } else {
+    G.moveTo(L + T * ph, y1 - 18); G.lineTo(L + T * ph, (M ? y2 : y1) + 18);
+  }
+  G.stroke();
+}
+
+let armDeg = 0;
+let lastGlow = 0, lastOv = 0;
+const reduceMotion = matchMedia('(prefers-reduced-motion:reduce)');
+const setArm = deg => { armDeg = deg; el.arm.style.transform = deg ? `rotate(${deg}deg)` : ''; };
+
+/** "Now" for visuals = what is already audible (audio clock minus output latency). */
+const visTime = () => ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0) + DISPLAY_LEAD;
+
+/** Per-frame loop: fire due visual events, fade glow, swing the pendulum, repaint. */
+function draw() {
+  const now = visTime();
+
+  /* Vibration starts HAPTIC_LEAD earlier than the picture: the motor needs a few ms to spin up. */
+  if (S.vib) for (const e of visQueue) {
+    if (e.t > now + HAPTIC_LEAD) break;
+    if (!e.vb && !e.mu && e.a !== 'mute') { e.vb = 1; buzz(Math.min(e.a === 'f' ? 90 : e.a === 'mf' ? 60 : 40, e.d * 500)); }
+  }
+
+  while (visQueue.length && visQueue[0].t <= now) {
+    const e = visQueue.shift();
+    const slow = e.d >= FLASH_MIN_BEAT;
+    lastEv = e;
+
+    [...dotsEl.children].forEach((b, i) => b.classList.toggle('on', i == e.i));
+
+    const flash = S.flash && slow && !reduceMotion.matches;
+    glow    = e.mu ? 0 : flash ? .7 : .3;
+    overlay = e.mu ? 0 : flash ? .7 : S.tint && !reduceMotion.matches ? .3 : 0;
+    el.fl.style.background = flash ? '#fff' : e.a === 'f' ? 'var(--hi)' : 'var(--lo)';
+
+    setText(el.phase, e.mu ? t('silence') : '');
+  }
+
+  glow *= .88; overlay *= .88;
+  if (glow < .004) glow = 0;
+  if (overlay < .004) overlay = 0;
+  if (glow !== lastGlow) { lastGlow = glow; el.kg.style.opacity = Math.min(1, glow * 3); el.hero.style.setProperty('--g', glow); }
+  if (overlay !== lastOv) { lastOv = overlay; el.fl.style.opacity = overlay; }
+
+  if (S.vis === 'pend' && !reduceMotion.matches) {
+    const frac = clamp((now - lastEv.t) / lastEv.d, 0, 1);
+    setArm(26 * Math.cos(Math.PI * (lastEv.c + frac)));
+  }
+
+  paint(clamp((now - lastEv.bs) / lastEv.bd, 0, 1), lastEv.i);
+  rafId = requestAnimationFrame(draw);
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   9. SYSTEM: wake lock, play buttons, media session, vibration, microphone access
+   ════════════════════════════════════════════════════════════════════ */
+async function syncWake() {
+  const KA = plug('KeepAwake');                           // APK: @capacitor-community/keep-awake
+  if (KA) try { await (playing && S.awake ? KA.keepAwake() : KA.allowSleep()); } catch (e) {}
+  try {
+    if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+    if (playing && S.awake && navigator.wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      if (!playing || !S.awake) { await wakeLock.release(); wakeLock = null; }
+    }
+  } catch (e) {}
+}
+
+function syncPlayButtons() {
+  $$('.pl').forEach(b => {
+    if (b.classList.contains('rd')) { b.classList.toggle('on', playing); b.setAttribute('aria-label', t(playing ? 'stop' : 'start')); }
+    else setText(b, t(playing ? 'stop' : 'start'));
+  });
+}
+
+function setMediaSession(on) {
+  if (!('mediaSession' in navigator)) return;
+  try {
+    const m = navigator.mediaSession;
+    if (on) {
+      m.metadata = new MediaMetadata({ title: 'Takt', artist: 'Metronome' });
+      m.setActionHandler('play',  () => { if (!playing) start(); });
+      m.setActionHandler('pause', () => { if (playing) stop(); });
+    }
+    m.playbackState = on ? 'playing' : 'paused';
+  } catch (e) {}
+}
+
+/** Vibrates for ms: Haptics plugin (APK) or navigator.vibrate. Returns false if nothing can vibrate. */
+function buzz(ms) {
+  const H = plug('Haptics');
+  if (H) {
+    try { Promise.resolve(H.vibrate({ duration: ms })).catch(() => {}); return true; } catch (e) {}
+  }
+  try { return !!(navigator.vibrate && navigator.vibrate(ms)); } catch (e) { return false; }
+}
+
+function getMedia(constraints) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return Promise.reject(new Error('no-api'));
+  return navigator.mediaDevices.getUserMedia(constraints);
+}
+
+/* ───── Permission dialog: explains WHY before the system prompt appears ───── */
+let permResolve = null;
+function askDialog(title, text, yes, no) {
+  return new Promise(res => {
+    const dlg = $('#permDlg'), prev = document.activeElement;
+    $('#pdT').textContent = title; $('#pdX').textContent = text;
+    $('#pdYes').textContent = yes; $('#pdNo').textContent = no || ''; $('#pdNo').hidden = !no;
+    const done = v => { permResolve = null; dlg.classList.remove('on'); lockBackground(); if (prev && prev.focus) prev.focus(); res(v); };
+    permResolve = done;
+    $('#pdYes').onclick = () => done(true); $('#pdNo').onclick = () => done(false);
+    dlg.classList.add('on'); lockBackground(); $('#pdYes').focus();
+  });
+}
+async function permState(name) {
+  try { return (await navigator.permissions.query({ name })).state; } catch (e) { return 'unknown'; }
+}
+const blockedDialog = () => askDialog(t('p_blocked_t'), t('p_blocked_x'), t('ok'), '');
+
+/** Before asking for the microphone: true — go ahead; false — cancelled or impossible. */
+async function ensureMic() {
+  if (location.protocol === 'content:') { await askDialog(t('p_na_t'), t('p_content_x'), t('ok'), ''); return false; }
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+    await askDialog(t('p_na_t'), t(window.isSecureContext ? 'err_noapi' : 'err_nohttps'), t('ok'), ''); return false;
+  }
+  const st = await permState('microphone');
+  if (st === 'granted') return true;
+  if (st === 'denied') { await blockedDialog(); return false; }
+  return askDialog(t('p_mic_t'), t('p_mic_x'), t('allow'), t('not_now'));
+}
+/** After a failed attempt: explain, or offer "Try again" (retry). */
+async function micFail(e, retry, wasRetry) {
+  const n = e && e.name;
+  if (e && e.message === 'no-api') { await askDialog(t('p_na_t'), t(window.isSecureContext ? 'err_noapi' : 'err_nohttps'), t('ok'), ''); return; }
+  if (n === 'NotAllowedError' || n === 'SecurityError') {
+    if (wasRetry || (await permState('microphone')) === 'denied') return blockedDialog();   // WebView often can't report 'denied': a failed retry means blocked
+    if (await askDialog(t('p_denied_t'), t('p_denied_x'), t('again'), t('cancel')) && retry) retry();
+    return;
+  }
+  toast(t(n === 'NotFoundError' || n === 'OverconstrainedError' ? 'err_nomic' : n === 'NotReadableError' ? 'err_busy' : 'err_open'), 5000);
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   10. START / STOP / PRACTICE TIMER
+   ════════════════════════════════════════════════════════════════════ */
+/** Counts practice seconds by Date.now() (setInterval is unreliable in the background). */
+function tick() {
+  const n = Date.now(), prev = tickAt;
+  let ms = Math.max(0, n - prev); tickAt = n;               // real elapsed time (a late timer loses nothing)
+  const k = dayKey();
+  if (k !== curDayKey) {                                    // midnight passed while playing: split the time
+    const before = Math.min(ms, Math.max(0, new Date(n).setHours(0, 0, 0, 0) - prev));
+    addPractice(before); storeSet(curDayKey, today);
+    curDayKey = k; today = Number(storeGet(k, 0)) || 0; lastSave = n; ms -= before;
+  }
+  addPractice(ms);
+  $('#ses').textContent = fmtTime(sess);
+  $('#tod').textContent = fmtTime(today);
+  if (n - lastSave > 5000) { lastSave = n; storeSet(curDayKey, today); }
+}
+function addPractice(ms) {
+  tickFrac += ms;
+  const sec = Math.floor(tickFrac / 1000);
+  tickFrac -= sec * 1000; sess += sec; today += sec;
+}
+
+/** Must be called from a user gesture (audio autoplay rules). */
+function start() {
+  if (playing) return;
+  ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  initBgAudio();
+  if (bgAudio) { const p = bgAudio.play(); if (p && p.catch) p.catch(() => {}); }
+  setMediaSession(true);
+  warmVoice();
+
+  const k = dayKey();
+  if (k !== curDayKey) { curDayKey = k; today = Number(storeGet(curDayKey, 0)) || 0; $('#tod').textContent = fmtTime(today); }
+
+  playing = true;
+  beat = 0; bar = 0; barDone = 0; frac = 0; evCount = 0; rampBars = 0; visQueue = []; lastEv = IDLE_EVENT; curEv = null;
+  schedTime = ctx.currentTime + .06; lastD = beatDur();
+  sched();                                   // first click right away, without waiting for the first timer tick
+  ticker.start(document.hidden ? 250 : 25);
+  tickAt = lastSave = Date.now();
+  secTimer = setInterval(tick, 1000);
+  syncWake(); syncPlayButtons();
+  draw();
+}
+
+function stop() {
+  if (!playing) return;
+  playing = false;
+  tick();
+  if (bgAudio) bgAudio.pause();
+  setMediaSession(false);
+  dropMaster();
+  try { ctx && ctx.suspend(); } catch (e) {}
+  ticker.stop(); clearInterval(secTimer); cancelAnimationFrame(rafId);
+  storeSet(curDayKey, today);
+  try { speechSynthesis.cancel(); } catch (e) {}
+  try { if (TTS && TTS.stop) Promise.resolve(TTS.stop()).catch(() => {}); } catch (e) {}
+  visQueue = []; glow = overlay = lastGlow = lastOv = 0;
+  el.fl.style.opacity = 0; el.kg.style.opacity = 0;
+  el.hero.style.setProperty('--g', 0);
+  setArm(0);
+  $$('#dots button').forEach(b => b.classList.remove('on'));
+  el.phase.textContent = '';
+  syncWake(); syncPlayButtons(); paint(0, -1);
+}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   11. EVENT HANDLERS
+   ════════════════════════════════════════════════════════════════════ */
+$$('.pl').forEach(b => { b.onclick = () => playing ? stop() : start(); });
+
+document.addEventListener('visibilitychange', () => {
+  if (!playing) { if (!document.hidden) syncWake(); return; }
+  resync();                                  // no gap, no jump to beat 1: the rhythm continues where it is now
+  visQueue = [];
+  if (document.hidden) { ticker.start(250); sched(); }
+  else { ticker.start(25); sched(); syncWake(); cancelAnimationFrame(rafId); draw(); }
+});
+
+/* ───── data-k elements: "pl.n" means S.pl.n ───── */
+function applyKey(el_, v) {
+  const key = el_.dataset.k;
+  const path = key.split('.'), last = path.pop();
+  path.reduce((o, k) => o[k], S)[last] = v;
+
+  if (key === 'vib' && v) {
+    if (!buzz(300)) { S.vib = false; toast(t('vib_na'), 7000); }
+    else toast(t('vib_try'), 5000);
+  }
+  if (key === 'voice' && v) { if (canSpeak()) speakNow(0); else { S.voice = false; toast(t('voice_na')); } }
+  if (key === 'flash' && v) toast(t('flash_warn'), 5000);
+  if (key === 'awake') syncWake();
+  if (key === 'rp.on') rampBars = 0;
+  if (key === 'lang') return applyLang();
+  if (key === 'nn') tunerShow(tuner.cur || 0);
+  upd();
+}
+document.addEventListener('input', e => {
+  const el_ = e.target, key = el_.dataset && el_.dataset.k;
+  if (!key) return;
+  let v = el_.type === 'checkbox' ? el_.checked : el_.dataset.n != null ? +el_.value : el_.value;
+  if (typeof v === 'number') {
+    if (isNaN(v)) return;
+    if (el_.type === 'number') v = Math.round(v);
+    if (typeof el_.min === 'string' && el_.min !== '' && (v < +el_.min || v > +el_.max)) return;
+  }
+  applyKey(el_, v);
+});
+document.addEventListener('change', e => {
+  const el_ = e.target;
+  if (!el_.dataset || !el_.dataset.k || el_.type !== 'number') return;
+  const cur = el_.dataset.k.split('.').reduce((o, k) => o[k], S);
+  let v = el_.value === '' ? NaN : +el_.value;
+  v = isNaN(v) ? cur : clamp(Math.round(v), +el_.min, +el_.max);
+  el_.value = v;
+  applyKey(el_, v);
+});
+
+/* ───── Drag engine (one finger, pointer capture) ───── */
+function onDrag(node, { start, move, end }) {
+  let id = null;
+  node.addEventListener('pointerdown', e => {
+    if (id !== null || start(e) === false) return;
+    id = e.pointerId; e.preventDefault(); node.setPointerCapture(id);
+  });
+  node.addEventListener('pointermove', e => { if (e.pointerId === id && move) move(e); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => node.addEventListener(ev, e => {
+    if (e.pointerId !== id) return;
+    id = null; if (end) end();
+  }));
+}
+const keyStep = e => ({ ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 })[e.key];
+
+/* ───── Dial: outer ring rotates (6° = 1 BPM); centre halves = −1/+1 (hold to repeat) ───── */
+function buildDial() {
+  const { c, rOut, rIn, tickR, signX } = DIAL;
+  const half = sweep => `M${c} ${c - rIn}A${rIn} ${rIn} 0 0 ${sweep} ${c} ${c + rIn}Z`;
+  let ticks = '';
+  for (let i = 0; i < 60; i++) {
+    const long = i % 5 === 0, zero = !i, len = zero ? 28 : long ? 20 : 12;
+    ticks += `<line x1="${c}" y1="${c - tickR}" x2="${c}" y2="${c - tickR + len}" stroke="${zero ? 'var(--ac)' : long ? 'var(--tx)' : 'var(--mu)'}" stroke-width="${zero ? 5 : long ? 3 : 2}" stroke-linecap="round" transform="rotate(${i * 6} ${c} ${c})"/>`;
+  }
+  $('#dsvg').innerHTML = `
+   <defs>
+    <radialGradient id="gb" cx="50%" cy="35%" r="70%"><stop offset="0" style="stop-color:var(--k1)"/><stop offset="1" style="stop-color:var(--k2)"/></radialGradient>
+    <radialGradient id="gf" cx="40%" cy="30%" r="80%"><stop offset="0" style="stop-color:var(--k1)"/><stop offset="1" style="stop-color:var(--k2)"/></radialGradient>
+   </defs>
+   <circle cx="${c}" cy="${c}" r="${rOut}" fill="url(#gb)" stroke="var(--ln)" stroke-width="2"/>
+   <circle id="kg" cx="${c}" cy="${c}" r="${rOut}" fill="none" stroke="var(--ac)" stroke-width="5"/>
+   <g id="kf">${ticks}</g>
+   <circle cx="${c}" cy="${c}" r="${rIn}" fill="url(#gf)" stroke="var(--ln)" stroke-width="2"/>
+   <path id="hl" d="${half(0)}"/><path id="hr" d="${half(1)}"/>
+   <text x="${c - signX}" y="${c + 10}">−</text><text x="${c + signX}" y="${c + 10}">+</text>
+   <path d="M${c - 12} 2h24l-12 18z" fill="var(--ac)"/>`;
+  el.kg = $('#kg');
+}
+buildDial();
+
+const dialEl = $('#dial');
+let dialAngle = null, dialValue = 0, dialHoldT, dialRepT;
+
+const dialStop = () => { clearTimeout(dialHoldT); clearTimeout(dialRepT); dialAngle = null; dialEl.classList.remove('l', 'r'); };
+const dialAng = e => {
+  const r = dialEl.getBoundingClientRect();
+  return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
+};
+onDrag(dialEl, {
+  start(e) {
+    if (e.target.closest('button')) return false;
+    const r = dialEl.getBoundingClientRect(), R = r.width / 2;
+    const dx = e.clientX - (r.left + R), dy = e.clientY - (r.top + r.height / 2), dist = Math.hypot(dx, dy);
+    if (dist > R) return false;
+    dialStop();
+    if (dist > R * DIAL.rIn / DIAL.c) { dialAngle = dialAng(e); dialValue = S.bpm; return; }
+    const dir = dx < 0 ? -1 : 1;
+    dialEl.classList.add(dir < 0 ? 'l' : 'r');
+    const repeat = () => { setBpm(S.bpm + dir); dialRepT = setTimeout(repeat, 80); };
+    setBpm(S.bpm + dir);
+    dialHoldT = setTimeout(repeat, 420);
+  },
+  move(e) {
+    if (dialAngle === null) return;
+    const a = dialAng(e);
+    let d = a - dialAngle;
+    if (d > 180) d -= 360; if (d < -180) d += 360;
+    dialAngle = a;
+    dialValue = clamp(dialValue + d / 6, BPM.min, BPM.max);
+    setBpm(dialValue);
+  },
+  end: dialStop
+});
+dialEl.addEventListener('wheel', e => { e.preventDefault(); setBpm(S.bpm + (e.deltaY < 0 ? 1 : -1)); }, { passive: false });
+
+/* ───── Pendulum weight: up = slower, down = faster; works while playing (distance along the tilted rod) ───── */
+let wRange, wGrab = 0;
+function armDist(e) {
+  const r = el.hero.getBoundingClientRect(), a = armDeg * Math.PI / 180;
+  return (e.clientX - (r.left + r.width / 2)) * Math.sin(a) - (e.clientY - (r.bottom - el.hero.clientTop)) * Math.cos(a);
+}
+function weightRange() {
+  const cs = getComputedStyle(el.arm), H = el.arm.offsetHeight, h = el.weight.offsetHeight;
+  const pt = parseFloat(cs.getPropertyValue('--wt')), pb = parseFloat(cs.getPropertyValue('--wb'));
+  const slow = H - pt - h / 2;
+  return { slow, fast: slow - (H - pt - pb) };
+}
+const weightPos = () => (S.bpm - BPM.min) / (BPM.max - BPM.min);
+onDrag(el.weight, {
+  start(e) {
+    wRange = weightRange();
+    wGrab = armDist(e) - (wRange.slow - weightPos() * (wRange.slow - wRange.fast));
+    el.weight.classList.add('drag');
+  },
+  move(e) {
+    const w = clamp((wRange.slow - (armDist(e) - wGrab)) / (wRange.slow - wRange.fast), 0, 1);
+    setBpm(BPM.min + w * (BPM.max - BPM.min));
+  },
+  end: () => el.weight.classList.remove('drag')
+});
+
+[$('#dring'), el.weight].forEach(n => {
+  n.setAttribute('aria-valuemin', BPM.min); n.setAttribute('aria-valuemax', BPM.max);
+  n.addEventListener('keydown', e => {
+    if (e.key === 'Home') { e.preventDefault(); return setBpm(BPM.min); }
+    if (e.key === 'End')  { e.preventDefault(); return setBpm(BPM.max); }
+    const k = keyStep(e); if (k) { e.preventDefault(); setBpm(S.bpm + k); }
+  });
+});
+
+/* ───── Dialogs: background made inert, focus returns ───── */
+let sheetReturnFocus = null;
+const HAS_INERT = 'inert' in HTMLElement.prototype;
+const lockBackground = () => {
+  const open = el.sheet.classList.contains('on') || el.stage.classList.contains('on') || $('#permDlg').classList.contains('on');
+  if (HAS_INERT) el.main.inert = el.nav.inert = open;
+  else [el.main, el.nav].forEach(n => { if (open) n.setAttribute('aria-hidden', 'true'); else n.removeAttribute('aria-hidden'); });
+};
+document.addEventListener('keydown', e => {
+  if (HAS_INERT || e.key !== 'Tab') return;
+  const dlg = $('#permDlg').classList.contains('on') ? $('#permDlg') : el.sheet.classList.contains('on') ? el.sheet : el.stage.classList.contains('on') ? el.stage : null;
+  if (!dlg) return;
+  const f = [...dlg.querySelectorAll('button')].filter(x => !x.disabled && !x.hidden);
+  if (!f.length) return;
+  const first = f[0], last = f[f.length - 1], act = document.activeElement;
+  if (!dlg.contains(act)) { e.preventDefault(); first.focus(); }
+  else if (e.shiftKey && act === first) { e.preventDefault(); last.focus(); }
+  else if (!e.shiftKey && act === last) { e.preventDefault(); first.focus(); }
+});
+
+/* ───── Tempo sheet ───── */
+function openTempoSheet() {
+  $('#tlist').innerHTML = TR.map((r, i) =>
+    `<button class="tr${S.bpm >= r.lo && S.bpm <= r.hi ? ' on' : ''}" data-lo="${r.lo}"><div class="tn"><b>${r.n}</b><span>${esc(t('td' + i))}</span></div><em>${r.lo}–${r.hi}</em></button>`).join('');
+  sheetReturnFocus = document.activeElement;
+  el.sheet.classList.add('on'); lockBackground();
+  const cur = $('#tlist .on') || $('#tlist button');
+  if (cur) { cur.scrollIntoView({ block: 'center' }); cur.focus(); }
+}
+function closeTempoSheet() {
+  el.sheet.classList.remove('on'); lockBackground();
+  if (sheetReturnFocus && sheetReturnFocus.focus) sheetReturnFocus.focus();
+  sheetReturnFocus = null;
+}
+$('#nm').onclick = openTempoSheet;
+$('#tshX').onclick = closeTempoSheet;
+el.sheet.onclick = e => {
+  const b = e.target.closest('[data-lo]');
+  if (b) { setBpm(+b.dataset.lo); closeTempoSheet(); }
+  else if (!e.target.closest('.sheet')) closeTempoSheet();
+};
+
+/* ───── Accents: tap cycles strong → medium → soft → muted ───── */
+$('#dots').onclick = e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  const i = +b.dataset.i;
+  S.acc[i] = ACC[(ACC.indexOf(S.acc[i]) + 1) % 4];
+  upd();
+};
+
+/* ───── Tap tempo: average of the last 7 taps, outliers (>35% from median) dropped ───── */
+let taps = [];
+$('#tap').onclick = () => {
+  const now = performance.now();
+  if (taps.length && now - taps[taps.length - 1] > 2000) taps = [];
+  taps.push(now); taps = taps.slice(-7);
+  if (taps.length > 1) {
+    const iv = taps.slice(1).map((x, i) => x - taps[i]);
+    const median = [...iv].sort((a, b) => a - b)[iv.length >> 1];
+    const good = iv.filter(x => Math.abs(x - median) <= median * .35);
+    setBpm(60000 / (good.reduce((a, b) => a + b) / good.length));
+  } else toast(t('tap_more'));
+};
+
+/* ───── TUNER ─────
+   Microphone → AnalyserNode → detectPitch() (YIN) → note name, two staves, cents needle, note history. */
+const TN = {
+  a4: 440, minHz: 40,
+  names: ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'],
+  solfege: ['До', 'До♯', 'Ре', 'Ре♯', 'Мі', 'Фа', 'Фа♯', 'Соль', 'Соль♯', 'Ля', 'Ля♯', 'Сі'],
+  step: [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6],                 // staff step (C…B = 0…6) of each semitone
+  sup: ['', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷'], sub: ['', '₁', '₂', '₃'],
+  bass:   { dBottom: 18, path: '<path d="M20.3 61.4C12 61.4 8.2 67.5 8.2 72.1C8.2 76 10.3 79.3 14.1 79.3C17.2 79.3 19.2 77.2 19.2 74.2C19.2 71.1 17 69.2 14.6 69.2C13.3 69.2 12.8 69.5 12.2 69.5C11.6 69.5 11.5 69.2 11.5 68.7C11.5 66.8 14.3 63.2 19.2 63.2C24.3 63.2 26.5 68.2 26.5 75.8C26.5 80.7 25.5 86.5 22.5 91.1C19.6 95.6 14.7 99.6 8.7 103C8.3 103.3 8 103.5 8 103.9C8 104.2 8.2 104.5 8.6 104.5C8.9 104.5 9.2 104.4 9.4 104.2C15.8 101.1 22 97.5 27.1 92C31.2 87.5 33.7 81.6 33.7 75.3C33.7 67 28.6 61.4 20.3 61.4ZM38.4 65.4C36.9 65.4 35.8 66.5 35.8 68C35.8 69.5 36.9 70.6 38.4 70.6C39.9 70.6 41.1 69.5 41.1 68C41.1 66.5 39.9 65.4 38.4 65.4ZM38.5 77.4C37 77.4 35.9 78.5 35.9 80C35.9 81.5 37 82.6 38.5 82.6C40 82.6 41.1 81.5 41.1 80C41.1 78.5 40 77.4 38.5 77.4Z" fill="var(--tx)" stroke="none"/>' },
+  treble: { dBottom: 30, path: '<path d="M26 78.1C26 77.5 26 77.5 26.3 77.2C27.1 76.4 28.1 75.4 29 74.4C33.1 70 35.5 64.3 35.5 58.9C35.5 54.7 34.3 50.6 32.3 47.7C31.6 46.6 30.4 45.3 29.8 45.3C29.2 45.3 27.7 46.5 26.7 47.6C23.2 51.5 22 57.5 22 62.5C22 65.3 22.4 68.4 22.7 70.4C22.8 71 22.8 71.1 22.3 71.6C19.2 74.1 15.9 77 13.4 80.1C10.1 84.2 8 88.7 8 93.8C8 102.2 13.7 110.1 25.5 110.1C26.6 110.1 27.8 110 28.8 109.8C29.3 109.7 29.4 109.7 29.5 110.2C30.1 113.5 30.8 117.6 30.8 119.9C30.8 127 26 127.9 23.2 127.9C20.6 127.9 19.3 127.1 19.3 126.5C19.3 126.1 19.8 126 20.9 125.6C22.4 125.2 24.1 123.9 24.1 121.1C24.1 118.5 22.4 116.2 19.5 116.2C16.3 116.2 14.3 118.8 14.3 121.8C14.3 124.9 16.2 129.6 23.5 129.6C26.7 129.6 32.9 128.1 32.9 120C32.9 117.2 32 112.7 31.5 109.7C31.4 109.1 31.5 109.2 32.1 108.9C37 107 40.2 102.9 40.2 97.5C40.2 91.3 35.7 85.9 28.6 85.9C27.4 85.9 27.4 85.9 27.2 85ZM30.6 52.7C32.1 52.7 33.4 54 33.4 56.7C33.4 60 31.9 63.1 28.1 66.8C27.3 67.6 26.2 68.7 25.1 69.6C24.8 69.9 24.6 69.9 24.5 69.2C24.3 68 24.2 66.4 24.2 64.8C24.2 57.3 27.6 52.7 30.6 52.7ZM25.3 85.4C25.5 86.3 25.5 86.3 24.6 86.6C20.4 88 17.6 91.8 17.6 95.9C17.6 100.2 19.9 103.3 23.2 104.4C23.6 104.5 24.1 104.7 24.5 104.7C24.8 104.7 25 104.4 25 104.1C25 103.8 24.7 103.7 24.3 103.5C22.3 102.7 20.9 100.6 20.9 98.4C20.9 95.6 22.7 93.6 25.7 92.8C26.4 92.6 26.5 92.6 26.6 93.2L29 107.5C29.1 108 29.1 108 28.4 108.1C27.6 108.3 26.6 108.4 25.7 108.4C17.3 108.4 11.8 103.7 11.8 97C11.8 94.2 12.3 90.4 16.3 85.9C19.2 82.7 21.4 80.9 23.6 79.1C24.1 78.7 24.2 78.8 24.3 79.3ZM28.6 93.1C28.5 92.5 28.6 92.3 29.2 92.4C33.1 92.7 36.3 96 36.3 100.2C36.3 103.2 34.4 105.7 31.8 107C31.2 107.3 31.1 107.3 31 106.7Z" fill="var(--tx)" stroke="none"/>' }
+};
+const OCT = {
+  uk: ['субконтроктава', 'контроктава', 'велика октава', 'мала октава', 'перша октава', 'друга октава', 'третя октава', 'четверта октава', "п'ята октава", 'шоста октава', 'сьома октава'],
+  en: ['sub-contra octave', 'contra octave', 'great octave', 'small octave', 'one-lined octave', 'two-lined octave', 'three-lined octave', 'four-lined octave', 'five-lined octave', 'six-lined octave', 'seven-lined octave']
+};
+const octName = o => (OCT[S.lang] || OCT.en)[clamp(o, 0, 10)];
+const STAFF = { y0: 110, gap: 12 };
+const LEDGER_MAX = 3;                                          // at most 3 ledger lines; further — only in the other clef
+const S_MIN = -2 * LEDGER_MAX - 1, S_MAX = 8 + 2 * LEDGER_MAX + 1;  // allowed half-steps from the bottom line: −7 … 15
+const tuner = { ac: null, an: null, stream: null, buf: null, raf: 0, last: 0, f: 0, seen: 0, busy: false, key: undefined, cur: 0, shown: null };
+
+/** Note name from a MIDI number: scientific (C♯4) or classical Helmholtz (c¹; in Ukrainian — solfège: до¹). */
+function noteName(m) {
+  const pc = ((m % 12) + 12) % 12, oct = Math.floor(m / 12) - 1;
+  if (S.nn === 'sci') return TN.names[pc] + oct;
+  let n = (S.lang === 'uk' ? TN.solfege : TN.names)[pc];
+  if (oct >= 3) return n.toLowerCase() + TN.sup[oct - 3];      // small octave: no index; c¹, c², …
+  return n + TN.sub[2 - oct] ;                                 // great octave: no index; contra C₁, subcontra C₂
+}
+
+/** YIN pitch detection. Fast: the signal is averaged down to ~12 kHz, and the search stops at the first minimum.
+    Also leaves detectPitch.rms (level after DC/rumble removal) and detectPitch.clarity (0…1, how periodic the sound is: noise ≈ 0). */
+const YIN_T = .18;
+function detectPitch(buf, sr, gate) {
+  const dec = Math.max(1, Math.round(sr / 12000)), n = Math.floor(buf.length / dec);
+  if (!detectPitch.x || detectPitch.x.length !== n) detectPitch.x = new Float32Array(n);
+  const x = detectPitch.x;
+  let mean = 0;
+  for (let i = 0; i < n; i++) {
+    let a = 0;
+    for (let k = 0; k < dec; k++) a += buf[i * dec + k];
+    a /= dec; x[i] = a; mean += a;
+  }
+  mean /= n;
+  let e = 0, px = 0, y = 0;                                    // remove DC and rumble/wind (one-pole high-pass ≈ 19 Hz)
+  for (let i = 0; i < n; i++) { const c = x[i] - mean; y = c - px + .99 * y; px = c; x[i] = y; e += y * y; }
+  const rms = Math.sqrt(e / n);
+  detectPitch.rms = rms; detectPitch.clarity = 0;
+  if (rms < (gate || .0012)) return 0;
+
+  const fs = sr / dec, W = n >> 1;
+  const tMin = Math.max(2, Math.floor(fs / 1500)), tMax = Math.min(W - 2, Math.floor(fs / TN.minHz));
+  if (!detectPitch.d || detectPitch.d.length < tMax + 2) detectPitch.d = new Float32Array(tMax + 2);
+  const d = detectPitch.d;
+  let run = 0, found = -1;
+  for (let tau = 1; tau <= tMax + 1; tau++) {
+    let s = 0;
+    for (let j = 0; j < W; j++) { const v = x[j] - x[j + tau]; s += v * v; }
+    run += s; d[tau] = run ? s * tau / run : 1;
+    if (found < 0) { if (tau >= tMin && d[tau] < YIN_T) found = tau; }
+    else if (d[tau] >= d[tau - 1]) {                           // passed the minimum at tau-1
+      const p = found = tau - 1, a = d[p - 1], b = d[p], c = d[p + 1], den = a - 2 * b + c;
+      detectPitch.clarity = 1 - b;
+      return fs / (p + (den ? (a - c) / (2 * den) : 0));
+    }
+  }
+  if (found > 0) { detectPitch.clarity = 1 - d[found]; return fs / found; }
+  return 0;
+}
+
+/** Diatonic number of a MIDI note (octave*7 + step) and whether it has a sharp. */
+function noteD(m) {
+  const pc = ((m % 12) + 12) % 12;
+  return { d: (Math.floor(m / 12) - 1) * 7 + TN.step[pc], sharp: TN.names[pc].length > 1 };
+}
+
+/** Draws a staff with the clef and (when it fits within 3 ledger lines) the note. */
+function drawStaff(svg, clef, d, sharp) {
+  const { y0, gap } = STAFF, half = gap / 2, c = TN[clef], ledger = k => `<line x1="58" x2="86" y1="${y0 - k * half}" y2="${y0 - k * half}"/>`;
+  let h = '';
+  for (let i = 0; i < 5; i++) h += `<line x1="6" x2="114" y1="${y0 - i * gap}" y2="${y0 - i * gap}"/>`;
+  h += c.path;
+  const s = d === null ? null : d - c.dBottom;
+  if (s !== null && s >= S_MIN && s <= S_MAX) {
+    const y = y0 - s * half;
+    for (let k = -2; k >= s; k -= 2) h += ledger(k);
+    for (let k = 10; k <= s; k += 2) h += ledger(k);
+    h += `<ellipse class="nt" cx="72" cy="${y}" rx="8" ry="5.5" transform="rotate(-18 72 ${y})"/>`;
+    if (sharp) h += `<text x="48" y="${y + 7}" font-size="22">♯</text>`;
+  }
+  svg.innerHTML = h;
+}
+
+const tn = { msg: $('#tnMsg'), name: $('#tnName'), hz: $('#tnHz'), needle: $('#tnNeedle'), cents: $('#tnCents'), say: $('#tnSay'), bass: $('#tnBass'), treble: $('#tnTreble') };
+
+/** Shows frequency f (0 — silence). */
+function tunerShow(f) {
+  tuner.cur = f;
+  let name = '—', hz = '', cents = 0, d = null, sharp = false;
+  if (f) {
+    const x = 69 + 12 * Math.log2(f / TN.a4), m = Math.round(x);
+    cents = Math.round((x - m) * 100);
+    name = noteName(m); hz = t('tn_hz', f.toFixed(1));
+    if (S.nn === 'cls') hz = octName(Math.floor(m / 12) - 1) + '\n' + hz;
+    ({ d, sharp } = noteD(m));
+  }
+  setText(tn.name, name); setText(tn.hz, hz);
+  tn.needle.style.left = (50 + cents) + '%';
+  tn.needle.classList.toggle('ok', !!f && Math.abs(cents) <= 5);
+  setText(tn.cents, f ? (cents > 0 ? '+' : '') + cents + ' ¢' : '');
+  const say_ = f ? name + ', ' + hz : '';
+  if (say_ !== tuner.shown) {                                  // screen readers get only a stable note
+    tuner.shown = say_; clearTimeout(tuner.sayT);
+    tuner.sayT = setTimeout(() => setText(tn.say, say_), 600);
+  }
+  const key = d === null ? null : d * 2 + (sharp ? 1 : 0);
+  if (key !== tuner.key) { tuner.key = key; drawStaff(tn.bass, 'bass', d, sharp); drawStaff(tn.treble, 'treble', d, sharp); }
+}
+
+/* ───── Note history: written like a melodic dictation on a grand staff ───── */
+const HG = { yT: 100, g: 12, H: 224, dx: 28, x0: 24, max: 64 };   // yT — bottom line of the treble staff
+const hist = [];
+const hEl = { clef: $('#hClef'), notes: $('#hNotes'), scroll: $('#hScroll'), hint: $('#hHint') };
+
+/** Position of a note on the grand staff (treble from C4 up, bass below); null if it needs >3 ledger lines. */
+function histPos(m) {
+  const { d, sharp } = noteD(m), treble = d >= 28, s = d - (treble ? TN.treble.dBottom : TN.bass.dBottom);
+  if (s < S_MIN || s > S_MAX) return null;
+  return { s, sharp, base: treble ? HG.yT : HG.yT + 6 * HG.g };
+}
+function histLines(x1, x2) {
+  let h = '';
+  for (let i = 0; i < 5; i++) {
+    const y1 = HG.yT - i * HG.g, y2 = HG.yT + 6 * HG.g - i * HG.g;
+    h += `<line x1="${x1}" x2="${x2}" y1="${y1}" y2="${y1}"/><line x1="${x1}" x2="${x2}" y1="${y2}" y2="${y2}"/>`;
+  }
+  return h;
+}
+function renderHistClef() {
+  hEl.clef.innerHTML = histLines(6, 56) + `<line x1="6" x2="6" y1="${HG.yT - 4 * HG.g}" y2="${HG.yT + 6 * HG.g}"/>` +
+    `<g transform="translate(0 ${HG.yT - STAFF.y0})">${TN.treble.path}</g>` +
+    `<g transform="translate(0 ${HG.yT + 6 * HG.g - STAFF.y0})">${TN.bass.path}</g>`;
+}
+function renderHist() {
+  const W = Math.max(300, HG.x0 + hist.length * HG.dx + 24);
+  let h = histLines(0, W);
+  hist.forEach((m, i) => {
+    const p = histPos(m); if (!p) return;
+    const x = HG.x0 + i * HG.dx, y = p.base - p.s * 6;
+    for (let k = -2; k >= p.s; k -= 2) h += `<line x1="${x - 12}" x2="${x + 12}" y1="${p.base - k * 6}" y2="${p.base - k * 6}"/>`;
+    for (let k = 10; k <= p.s; k += 2) h += `<line x1="${x - 12}" x2="${x + 12}" y1="${p.base - k * 6}" y2="${p.base - k * 6}"/>`;
+    h += `<ellipse class="nt" cx="${x}" cy="${y}" rx="8" ry="5.5" transform="rotate(-18 ${x} ${y})"/>`;
+    h += p.s < 4 ? `<line class="st" x1="${x + 7}" x2="${x + 7}" y1="${y - 1}" y2="${y - 31}"/>` : `<line class="st" x1="${x - 7}" x2="${x - 7}" y1="${y + 1}" y2="${y + 31}"/>`;
+    if (p.sharp) h += `<text x="${x - 24}" y="${y + 7}" font-size="20">♯</text>`;
+  });
+  hEl.notes.setAttribute('viewBox', `0 0 ${W} ${HG.H}`);
+  hEl.notes.style.width = Math.round(W * 176 / HG.H) + 'px';
+  hEl.notes.innerHTML = h;
+  hEl.hint.hidden = hist.length > 0;
+  hEl.scroll.scrollLeft = hEl.scroll.scrollWidth;
+}
+/** A note is written after ~160 ms of stable pitch. Weak/noisy frames are ignored (they neither confirm nor break a note), a median of
+    3 and ±0.7-semitone hysteresis survive onset glitches and vibrato; the same note again is written after a fresh attack (level jump). */
+const HOLD_MS = 160;
+function histFeed(now, f, live, clarity, rms) {
+  if (!live) { tuner.gap = true; tuner.cand = null; tuner.q.length = 0; return; }
+  if (!f || clarity < .88 || rms < tuner.gate * 1.5) return;
+  const q = tuner.q; q.push(69 + 12 * Math.log2(f / TN.a4)); if (q.length > 3) q.shift();
+  const med = q.slice().sort((a, b) => a - b)[q.length >> 1];
+  let m = tuner.cand;
+  if (m === null || Math.abs(med - m) > .7) m = Math.round(med);
+  if (m !== tuner.cand) { tuner.cand = m; tuner.candAt = now; tuner.done = false; return; }
+  if (tuner.done || now - tuner.candAt < HOLD_MS) return;
+  tuner.done = true;
+  const again = tuner.re && now - tuner.reAt < 700; tuner.re = false;
+  if (m === tuner.lastM && !tuner.gap && !again) return;
+  tuner.lastM = m; tuner.gap = false;
+  if (!histPos(m)) return;
+  hist.push(m); if (hist.length > HG.max) hist.shift();
+  renderHist();
+}
+
+function tunerTick(now) {
+  tuner.raf = requestAnimationFrame(tunerTick);
+  if (now - tuner.last < 40) return;                           // ~25 analyses per second
+  tuner.last = now;
+  tuner.an.getFloatTimeDomainData(tuner.buf);
+  const f = detectPitch(tuner.buf, tuner.ac.sampleRate, tuner.gate), r = detectPitch.rms, cl = detectPitch.clarity;
+  if (f) { tuner.seen = now; tuner.f = tuner.f && Math.abs(12 * Math.log2(f / tuner.f)) < 1 ? (tuner.f + f) / 2 : f; }
+  const live = now - tuner.seen < 600;
+  if (!live) {                                                  // adaptive noise floor: learned only while there is no note
+    tuner.noise = r < tuner.noise ? tuner.noise * .8 + r * .2 : Math.min(.03, tuner.noise + (r - tuner.noise) * .01);
+    tuner.gate = Math.max(.0012, tuner.noise * 3);
+  }
+  const rr = tuner.rr;                                          // fresh attack = level jumps vs the last ~160 ms
+  if (rr.length >= 4 && r > tuner.gate * 2 && r > 1.6 * Math.min(...rr)) { tuner.re = true; tuner.reAt = now; tuner.done = false; tuner.candAt = now; }
+  rr.push(r); if (rr.length > 4) rr.shift();
+  tunerShow(live ? tuner.f : 0);
+  histFeed(now, f, live, cl, r);
+  setText(tn.msg, live ? '' : r < tuner.gate ? t('tn_quiet') : t('tn_unk'));
+}
+async function tunerStart(skipAsk) {
+  if (tuner.busy || tuner.ac) return;
+  tuner.busy = true;
+  let ac = null;
+  try {
+    if (!skipAsk && !(await ensureMic())) return;
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    ac.resume();
+    let stream;
+    try {   // echo cancellation / noise suppression off (they kill sustained notes); auto gain on (raw phone mic is weak)
+      stream = await getMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+    } catch (e0) {
+      if (e0 && (e0.name === 'OverconstrainedError' || e0.name === 'TypeError')) stream = await getMedia({ audio: true });
+      else throw e0;
+    }
+    if (ac.state === 'suspended') await ac.resume().catch(() => {});
+    if (tabIdx !== 4) { stream.getTracks().forEach(x => x.stop()); ac.close(); return; }
+    const an = ac.createAnalyser(); an.fftSize = 4096;
+    ac.createMediaStreamSource(stream).connect(an);
+    const mute = ac.createGain(); mute.gain.value = 0; an.connect(mute); mute.connect(ac.destination);   // some WebViews don't poll an unconnected analyser
+    Object.assign(tuner, { ac, an, stream, buf: new Float32Array(an.fftSize), f: 0, seen: 0, cand: null, done: false, gap: true,
+      noise: .0013, gate: .004, q: [], rr: [], re: false, reAt: 0 });
+    tuner.raf = requestAnimationFrame(tunerTick);
+    setText($('#tnBtn'), t('tn_off'));
+    tn.msg.textContent = '';
+  } catch (e) {
+    if (ac) ac.close();
+    micFail(e, () => tunerStart(true), !!skipAsk);
+  } finally { tuner.busy = false; }
+}
+function tunerStop() {
+  if (!tuner.ac) return;
+  cancelAnimationFrame(tuner.raf);
+  tuner.stream.getTracks().forEach(x => x.stop());
+  tuner.ac.close(); tuner.ac = tuner.an = tuner.stream = null;
+  setText($('#tnBtn'), t('tn_on'));
+  setText(tn.msg, '');
+  tunerShow(0);
+}
+$('#tnBtn').onclick = () => (tuner.ac ? tunerStop() : tunerStart());
+$('#hClear').onclick = () => { hist.length = 0; tuner.lastM = null; renderHist(); };
+document.addEventListener('visibilitychange', () => { if (document.hidden) tunerStop(); });
+addEventListener('pagehide', tunerStop);
+
+/* ───── Tabs ───── */
+const tabButtons = $$('nav button');
+function goTab(i) {
+  tabIdx = i;
+  if (i !== 4) tunerStop();
+  tabButtons.forEach((b, j) => {
+    b.classList.toggle('on', j === i);
+    if (j === i) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  });
+  $$('.tab').forEach((x, j) => x.classList.toggle('on', j === i));
+  el.main.scrollTop = 0;
+  if (i === 4) hEl.scroll.scrollLeft = hEl.scroll.scrollWidth;
+  if (!playing) paint(0, -1);
+}
+tabButtons.forEach((b, i) => { b.onclick = () => goTab(i); });
+$('#rs').onclick = () => { sess = 0; $('#ses').textContent = '0:00'; };
+
+/* ───── Templates ───── */
+function renderSongs() {
+  $('#songs').innerHTML = songs.length
+    ? songs.map((s, i) =>
+        `<div class="song"><button data-ld="${i}"><b>${esc(songName(s))}</b><span>${esc(t('song_detail', s.s.bpm, s.s.beats, s.s.nv))}${s.s.pl && s.s.pl.on ? ', ' + s.s.beats + ':' + s.s.pl.n : ''}</span></button><button class="x" data-rm="${i}" data-lbl="${esc(t('rm_aria', songName(s)))}" aria-label="${esc(t('rm_aria', songName(s)))}">✕</button></div>`).join('')
+    : `<p class="mu small">${esc(t('songs_empty'))}</p>`;
+  rmBtn = null;
+  storeSet('takt.songs', songs);
+}
+function loadSong(i) {
+  if (!songs[i]) return;
+  curSong = i;
+  Object.assign(S, clone(songs[i].s));
+  upd();
+  $('#sname').textContent = songName(songs[i]);
+}
+$('#saveSong').onclick = () => {
+  if (songs.length >= MAX_SONGS) return toast(t('too_many', MAX_SONGS), 4000);
+  const name = $('#songName').value.trim() || t('song_none');
+  songs.push({ name, dk: '', s: cleanSong(S) });
+  $('#songName').value = '';
+  renderSongs(); toast(t('saved', name));
+};
+$('#songName').onkeydown = e => { if (e.key === 'Enter') $('#saveSong').click(); };
+/* Delete takes two taps: the first turns ✕ into "Delete?" for 3 s. */
+let rmTimer, rmBtn = null;
+const rmReset = () => {
+  clearTimeout(rmTimer);
+  if (rmBtn) { rmBtn.classList.remove('sure'); rmBtn.textContent = '✕'; rmBtn.setAttribute('aria-label', rmBtn.dataset.lbl); }
+  rmBtn = null;
+};
+$('#songs').onclick = e => {
+  const ld = e.target.closest('[data-ld]'), rm = e.target.closest('[data-rm]');
+  if (ld) { rmReset(); loadSong(+ld.dataset.ld); toast(t('loaded', songName(songs[curSong]))); }
+  if (rm) {
+    if (rmBtn !== rm) {
+      rmReset(); rmBtn = rm;
+      rm.classList.add('sure'); rm.textContent = t('rm_confirm'); rm.setAttribute('aria-label', t('rm_sure'));
+      rmTimer = setTimeout(rmReset, 3000);
+      return;
+    }
+    const i = +rm.dataset.rm;
+    rmReset(); songs.splice(i, 1); curSong = -1; renderSongs();
+    const next = $$('#songs [data-ld]')[Math.min(i, songs.length - 1)];
+    (next || $('#songName')).focus();
+  }
+};
+
+/* ───── Stage ───── */
+function showStage(on) {
+  el.stage.classList.toggle('on', on);
+  lockBackground();
+  $('#sname').textContent = songs[curSong] ? songName(songs[curSong]) : '';
+  (on ? $('#stage .go') : $('#stg')).focus();
+}
+$('#stg').onclick = () => showStage(true);
+$('#stClose').onclick  = () => showStage(false);
+const stepSong = d => {
+  if (!songs.length) return toast(t('save_first'));
+  loadSong((curSong + d + songs.length) % songs.length);
+};
+$('#stPrev').onclick  = () => stepSong(-1);
+$('#stNext').onclick = () => stepSong(1);
+
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (permResolve) permResolve(false);
+  else if (el.sheet.classList.contains('on')) closeTempoSheet();
+  else if (el.stage.classList.contains('on')) showStage(false);
+});
+
+/* ───── Reset settings (templates, practice time and language stay) ───── */
+$('#rst').onclick = () => {
+  const lang = S.lang;
+  S = clone(D); S.lang = lang;
+  rampBars = 0;
+  upd(); syncWake();
+  toast(t('reset_done'));
+};
+
+/* ───── Subdivision, colour scheme, polyrhythm ───── */
+$('#subc').onclick = e => {
+  const b = e.target.closest('[data-s]');
+  if (!b) return;
+  const p = PS[b.dataset.s];
+  S.sn = p[0]; S.sm = [...p[1]];
+  upd();
+};
+$('#pads').onclick = e => {
+  const b = e.target.closest('[data-p]');
+  if (!b) return;
+  const i = +b.dataset.p;
+  if (i) { S.sm[i] = S.sm[i] ? 0 : 1; upd(); }
+};
+$('#palc').onclick = e => {
+  const b = e.target.closest('[data-c]');
+  if (b) { S.pal = b.dataset.c; upd(); }
+};
+$('#plc').onclick = e => {
+  const b = e.target.closest('[data-r]');
+  if (!b) return;
+  const [a, c] = b.dataset.r.split(':');
+  S.beats = +a; S.pl.n = +c; S.pl.on = true;
+  upd();
+};
+
+/* ───── Responsive metronome scale: numerals and ticks follow the real weight travel at any hero height ───── */
+function layoutScale() {
+  const mb = document.querySelector('.mbody'); if (!mb || !el.arm || !el.weight) return;
+  const hh = el.hero.clientHeight, H = el.arm.offsetHeight, bh = mb.offsetHeight, k = bh / 200;
+  if (!hh || !H || !bh) return;
+  const cs = getComputedStyle(el.arm), wt = parseFloat(cs.getPropertyValue('--wt')) || 12, wb = parseFloat(cs.getPropertyValue('--wb')) || 76;
+  const wh = el.weight.offsetHeight || 28, travel = H - wt - wb, bodyTop = hh + 2 - bh;
+  const yOf = b => (hh - H) + wt + (b - BPM.min) / (BPM.max - BPM.min) * travel + wh / 2 - bodyTop;   // body-local px
+  document.querySelectorAll('.sc text').forEach(t => t.setAttribute('y', (yOf(+t.textContent) / k + 3.5).toFixed(1)));
+  const per = 20 / (BPM.max - BPM.min) * travel, aTop = parseFloat(getComputedStyle(mb, '::after').top) || 0;
+  mb.style.setProperty('--tp', per.toFixed(3) + 'px');
+  mb.style.setProperty('--to', ((((yOf(BPM.min) - aTop - .75) % per) + per) % per).toFixed(2) + 'px');
+}
+
+/* ───── System events ───── */
+addEventListener('resize', () => { layoutScale(); if (!playing) paint(0, -1); });
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change', () => {
+  applyPalette(); syncChrome(); if (!playing) paint(0, -1);
+});
+
+/* Android back button (Capacitor): close the top layer → go to the main tab → exit (minimise while playing) */
+const APP = plug('App');
+if (APP) try {
+  APP.addListener('backButton', () => {
+    if (permResolve) return permResolve(false);
+    if (el.sheet.classList.contains('on')) return closeTempoSheet();
+    if (el.stage.classList.contains('on')) return showStage(false);
+    if (tabIdx) return goTab(0);
+    if (playing && APP.minimizeApp) APP.minimizeApp(); else APP.exitApp();
+  });
+} catch (e) {}
+
+
+/* ════════════════════════════════════════════════════════════════════
+   12. INIT
+   ════════════════════════════════════════════════════════════════════ */
+$('#tod').textContent = fmtTime(today);
+renderHistClef();
+renderHist();
+applyLang();      // translates everything, then calls upd()
+layoutScale();
+window.__taktReady = true;
+</script>
+</body>
+</html>
